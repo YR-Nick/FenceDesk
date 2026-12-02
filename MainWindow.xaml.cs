@@ -60,7 +60,7 @@ public partial class MainWindow : Window
     private bool _fencesHidden;
     private DateTime? _captureStuckSince;
     private DateTime _lastIdleDiagUtc = DateTime.MinValue;
-    private bool _idleHidden;
+    private bool _idleAutoHidden;
     private readonly DispatcherTimer _idleHideTimer;
     private bool _watchdogStarted;
     private bool _iconReconcileBusy;
@@ -826,13 +826,16 @@ public partial class MainWindow : Window
         Toast.BeginAnimation(OpacityProperty, fade);
     }
 
-    public void ToggleFences(bool? show = null)
+    public void ToggleFences(bool? show = null, bool fromIdle = false)
     {
         if (_originalDesktopMode)
         {
             _ = ToggleOriginalDesktopAsync();
             return;
         }
+
+        // 用户自己切换时，解除"空闲自动隐藏"的自动恢复标记
+        if (!fromIdle) _idleAutoHidden = false;
 
         var shouldShow = show ?? _fencesHidden;
         if (shouldShow == !_fencesHidden) return;
@@ -860,7 +863,7 @@ public partial class MainWindow : Window
                     });
             }
 
-            ShowToast("桌面围栏已显示");
+            if (!fromIdle) ShowToast("桌面围栏已显示");
         }
         else
         {
@@ -885,7 +888,7 @@ public partial class MainWindow : Window
                 Dock.BeginAnimation(OpacityProperty, dockFade);
             }
 
-            ShowToast("围栏已隐藏 · 双击桌面或 Ctrl+Alt+D 恢复", 2800);
+            if (!fromIdle) ShowToast("围栏已隐藏 · 双击桌面或 Ctrl+Alt+D 恢复", 2800);
         }
 
         UpdateSystemIconsVisibility();
@@ -895,7 +898,7 @@ public partial class MainWindow : Window
 
     private void UpdateDockVisibility()
     {
-        if (!_initialized || _fencesHidden || _idleHidden || !State.Settings.ShowDock)
+        if (!_initialized || _fencesHidden || !State.Settings.ShowDock)
         {
             Dock.Visibility = Visibility.Collapsed;
             return;
@@ -3482,30 +3485,27 @@ public partial class MainWindow : Window
     /// 空闲自动隐藏：鼠标键盘停了一会儿就把围栏淡出，只留壁纸；
     /// 任何一次输入都会立刻淡回来。这样不用牺牲可读性去调透明度。
     /// </summary>
+    /// <summary>
+    /// 空闲自动隐藏：直接复用「隐藏围栏」（Ctrl+Alt+D 那一套），
+    /// 所以隐藏范围和手动隐藏完全一致——围栏、右下角控制条、桌面精灵一起收起。
+    /// 动一下鼠标或按键就再调一次「显示围栏」恢复。
+    /// </summary>
     private void UpdateIdleHideState()
     {
         if (_isClosing || !_initialized) return;
 
         if (!State.Settings.IdleHideFences)
         {
-            if (_idleHidden) RestoreFromIdleHide();
+            if (_idleAutoHidden) RestoreFromIdleHide();
             return;
         }
 
-        // 用户主动隐藏 / 原桌面模式：交回给原来的逻辑
-        if (_fencesHidden || _originalDesktopMode)
-        {
-            _idleHidden = false;
-            return;
-        }
-
-        // 正在拖动、菜单打开时不隐藏
+        if (_originalDesktopMode) return;
         if (Mouse.Captured is not null) return;
 
-        // 我们自己的对话框（设置、重命名、密码框…）处于激活状态时不隐藏，
-        // 否则用户正在填表单，围栏却突然消失。
-        // 注意：不能用 GetForegroundWindow() == _hwnd 判断——主窗口就是桌面层窗口，
-        // 点一下桌面它就变成前台，那样永远不会自动隐藏。
+        // 我们自己的对话框（设置、重命名、密码框…）处于激活状态时不隐藏。
+        // 不能用 GetForegroundWindow() == 主窗口 判断：主窗口就是桌面层窗口，
+        // 点一下桌面它就成了前台，那样永远不会自动隐藏。
         var hasActiveDialog = Application.Current is { } app &&
                               app.Windows.OfType<Window>().Any(w =>
                                   !ReferenceEquals(w, this) && w.IsVisible && w.IsActive);
@@ -3517,54 +3517,31 @@ public partial class MainWindow : Window
         if ((DateTime.UtcNow - _lastIdleDiagUtc).TotalSeconds >= 5)
         {
             _lastIdleDiagUtc = DateTime.UtcNow;
-            DiagMouse($"IDLE idle={idle.TotalSeconds:0.0}s threshold={threshold} hidden={_idleHidden} " +
-                      $"fencesHidden={_fencesHidden} original={_originalDesktopMode} " +
-                      $"canvasVis={FenceCanvas.Visibility} canvasOpacity={FenceCanvas.Opacity:0.##}");
+            DiagMouse($"IDLE idle={idle.TotalSeconds:0.0}s threshold={threshold} " +
+                      $"fencesHidden={_fencesHidden} auto={_idleAutoHidden}");
         }
 
-        if (!_idleHidden)
+        if (!_fencesHidden)
         {
             if (idle.TotalSeconds < threshold) return;
-
-            _idleHidden = true;
-            _lastVisibilityChangeUtc = DateTime.UtcNow;
-            var fade = new DoubleAnimation(FenceCanvas.Opacity, 0, TimeSpan.FromMilliseconds(260))
-            {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
-            };
-            fade.Completed += (_, _) =>
-            {
-                if (!_idleHidden) return;
-                FenceCanvas.Visibility = Visibility.Collapsed;
-                FenceCanvas.IsHitTestVisible = false;
-                // 任务栏（右下角控制条）也一起收起，桌面只剩壁纸；
-                // 桌面精灵是画布的子元素，画布收起时它自然一起消失。
-                Dock.Visibility = Visibility.Collapsed;
-            };
-            FenceCanvas.BeginAnimation(OpacityProperty, fade);
+            _idleAutoHidden = true;
+            ToggleFences(false, fromIdle: true);
             LogService.Info($"空闲 {threshold} 秒，自动隐藏围栏");
         }
-        else if (idle.TotalSeconds < 0.8)
+        else if (_idleAutoHidden && idle.TotalSeconds < 0.8)
         {
             RestoreFromIdleHide();
         }
     }
 
+    /// <summary>用户一有输入就把空闲隐藏的围栏收回来（复用「显示围栏」）。</summary>
     private void RestoreFromIdleHide()
     {
-        if (!_idleHidden) return;
-        _idleHidden = false;
-        _lastVisibilityChangeUtc = DateTime.UtcNow;
-        FenceCanvas.Visibility = Visibility.Visible;
-        FenceCanvas.IsHitTestVisible = true;
-        FenceCanvas.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-        });
-        UpdateDockVisibility();
+        if (!_idleAutoHidden) return;
+        _idleAutoHidden = false;
+        if (_fencesHidden) ToggleFences(true, fromIdle: true);
         LogService.Info("检测到操作，恢复围栏显示");
     }
-
     /// <summary>设置窗口：开关空闲自动隐藏。</summary>
     public void SetIdleHideEnabled(bool enabled)
     {
@@ -3619,7 +3596,7 @@ public partial class MainWindow : Window
         if (_isClosing || !_initialized) return;
         if ((DateTime.UtcNow - _lastVisibilityChangeUtc).TotalMilliseconds < 1500) return;
 
-        var shouldShow = !_fencesHidden && !_originalDesktopMode && !_idleHidden;
+        var shouldShow = !_fencesHidden && !_originalDesktopMode;
         if (shouldShow)
         {
             var repaired = false;
