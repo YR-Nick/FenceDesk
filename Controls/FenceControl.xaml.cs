@@ -599,7 +599,7 @@ public partial class FenceControl : UserControl
         }
         AddMenu(menu, "打开文件所在位置", () => DesktopService.RevealItemLocation(item.Path));
         menu.Items.Add(new Separator());
-        AddMenu(menu, "添加到隐藏围栏", () => _host.AddToHiddenFence(item));
+        AddMenu(menu, "添加到隐藏应用", () => _host.AddToHiddenFence(item));
         AddMenu(menu, "压缩此文件", () => _host.CompressItem(item));
         if (ArchiveService.IsArchive(item.Path))
         {

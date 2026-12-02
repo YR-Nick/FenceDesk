@@ -895,7 +895,7 @@ public partial class MainWindow : Window
 
     private void UpdateDockVisibility()
     {
-        if (!_initialized || _fencesHidden || !State.Settings.ShowDock)
+        if (!_initialized || _fencesHidden || _idleHidden || !State.Settings.ShowDock)
         {
             Dock.Visibility = Visibility.Collapsed;
             return;
@@ -1755,7 +1755,7 @@ public partial class MainWindow : Window
 
         fence = new FenceModel
         {
-            Title = "隐藏围栏",
+            Title = "隐藏应用",
             Accent = "violet",
             IsHidden = true,
             Width = 420,
@@ -1789,7 +1789,7 @@ public partial class MainWindow : Window
         var fence = EnsureHiddenFence();
         if (fence.Items.Any(i => string.Equals(i.Path, fullPath, StringComparison.OrdinalIgnoreCase)))
         {
-            ShowToast("已经在隐藏围栏中");
+            ShowToast("已经在隐藏应用中");
             return true;
         }
 
@@ -1805,7 +1805,7 @@ public partial class MainWindow : Window
         // 不要在右键菜单点击栈里同步重建所有围栏控件，否则 WPF 可能在
         // 菜单关闭前失去鼠标捕获，表现为界面卡住直到切换应用。
         Dispatcher.BeginInvoke(new Action(RenderFences), DispatcherPriority.Background);
-        ShowToast("已加入隐藏围栏");
+        ShowToast("已加入隐藏应用");
         return true;
     }
 
@@ -1841,7 +1841,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             LogService.Error("打开隐藏围栏失败", ex);
-            ShowToast("打开隐藏围栏失败：" + ex.Message);
+            ShowToast("打开隐藏应用失败：" + ex.Message);
         }
     }
 
@@ -3499,9 +3499,17 @@ public partial class MainWindow : Window
             return;
         }
 
-        // 正在拖动、菜单打开、或正在操作 FenceDesk 自己时不隐藏
+        // 正在拖动、菜单打开时不隐藏
         if (Mouse.Captured is not null) return;
-        if (NativeMethods.GetForegroundWindow() == _hwnd) return;
+
+        // 我们自己的对话框（设置、重命名、密码框…）处于激活状态时不隐藏，
+        // 否则用户正在填表单，围栏却突然消失。
+        // 注意：不能用 GetForegroundWindow() == _hwnd 判断——主窗口就是桌面层窗口，
+        // 点一下桌面它就变成前台，那样永远不会自动隐藏。
+        var hasActiveDialog = Application.Current is { } app &&
+                              app.Windows.OfType<Window>().Any(w =>
+                                  !ReferenceEquals(w, this) && w.IsVisible && w.IsActive);
+        if (hasActiveDialog) return;
 
         var idle = NativeMethods.GetIdleTime();
         var threshold = Math.Max(3, State.Settings.IdleHideSeconds);
@@ -3529,6 +3537,9 @@ public partial class MainWindow : Window
                 if (!_idleHidden) return;
                 FenceCanvas.Visibility = Visibility.Collapsed;
                 FenceCanvas.IsHitTestVisible = false;
+                // 任务栏（右下角控制条）也一起收起，桌面只剩壁纸；
+                // 桌面精灵是画布的子元素，画布收起时它自然一起消失。
+                Dock.Visibility = Visibility.Collapsed;
             };
             FenceCanvas.BeginAnimation(OpacityProperty, fade);
             LogService.Info($"空闲 {threshold} 秒，自动隐藏围栏");
@@ -3550,7 +3561,23 @@ public partial class MainWindow : Window
         {
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
         });
+        UpdateDockVisibility();
         LogService.Info("检测到操作，恢复围栏显示");
+    }
+
+    /// <summary>设置窗口：开关空闲自动隐藏。</summary>
+    public void SetIdleHideEnabled(bool enabled)
+    {
+        State.Settings.IdleHideFences = enabled;
+        if (!enabled) RestoreFromIdleHide();
+        SaveSoon();
+    }
+
+    /// <summary>设置窗口：空闲多少秒后隐藏。</summary>
+    public void SetIdleHideSeconds(int seconds)
+    {
+        State.Settings.IdleHideSeconds = Math.Clamp(seconds, 5, 600);
+        SaveSoon();
     }
 
     /// <summary>右键菜单：空闲自动隐藏的开关与延时。</summary>

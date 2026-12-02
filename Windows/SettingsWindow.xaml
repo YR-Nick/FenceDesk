@@ -93,6 +93,23 @@
                         </StackPanel>
                     </Grid>
 
+                    <CheckBox x:Name="IdleHideCheck" Content="空闲时自动隐藏围栏（只看壁纸）"
+                              Click="IdleHideCheck_Click" Margin="0,16,0,0" />
+                    <TextBlock Text="鼠标键盘闲置后，围栏、右下角控制条和桌面精灵一起淡出；动一下鼠标或按键立刻回来。"
+                               Foreground="#8B96A9" FontSize="10" Margin="0,3,0,0" TextWrapping="Wrap" />
+                    <StackPanel x:Name="IdleSecondsPanel" Orientation="Horizontal" Margin="0,10,0,0">
+                        <TextBlock Text="空闲" Foreground="#E8EDF5" FontSize="12" VerticalAlignment="Center"
+                                   Margin="0,0,10,0" />
+                        <ToggleButton x:Name="Idle10" Content="10 秒" Tag="10" Style="{StaticResource SegmentButton}"
+                                      Click="IdleSeconds_Click" Margin="0,0,6,0" />
+                        <ToggleButton x:Name="Idle15" Content="15 秒" Tag="15" Style="{StaticResource SegmentButton}"
+                                      Click="IdleSeconds_Click" Margin="0,0,6,0" />
+                        <ToggleButton x:Name="Idle30" Content="30 秒" Tag="30" Style="{StaticResource SegmentButton}"
+                                      Click="IdleSeconds_Click" Margin="0,0,6,0" />
+                        <ToggleButton x:Name="Idle60" Content="60 秒" Tag="60" Style="{StaticResource SegmentButton}"
+                                      Click="IdleSeconds_Click" />
+                    </StackPanel>
+
                     <Border Height="1" Background="#12FFFFFF" Margin="0,16,0,14" />
 
                     <TextBlock Text="启动" Foreground="#33D6C0" FontSize="10.5" FontWeight="SemiBold" Margin="0,0,0,10" />
@@ -134,7 +151,7 @@
                                    RenderOptions.BitmapScalingMode="HighQuality" />
                         </Border>
                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="11,0,0,0">
-                            <TextBlock Text="FenceDesk 1.3.66" Foreground="#DDE4EE" FontSize="11.5" />
+                            <TextBlock Text="FenceDesk 1.3.68" Foreground="#DDE4EE" FontSize="11.5" />
                             <TextBlock Text="一个受 Fences 启发的 Windows 桌面整理工具。所有桌面文件都留在原位。"
                                        Foreground="#8792A5" FontSize="9.5" TextWrapping="Wrap" Margin="0,2,0,0" />
                         </StackPanel>

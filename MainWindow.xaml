@@ -62,7 +62,7 @@
                                Text="&#xE7F4;" FontSize="14" />
                 </Button>
                 <Button x:Name="DockHiddenVault" Style="{StaticResource DockButton}" Click="DockHiddenVault_Click"
-                        ToolTip="隐藏围栏">
+                        ToolTip="隐藏应用（收纳不常用的软件）">
                     <TextBlock Style="{StaticResource GlyphText}" Text="&#xE72E;" FontSize="14" />
                 </Button>
                 <Button x:Name="DockHide" Style="{StaticResource DockButton}" Click="DockHide_Click"

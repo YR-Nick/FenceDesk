@@ -59,7 +59,7 @@ public partial class HiddenVaultWindow : Window
 
     private void AddFile_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new OpenFileDialog { Multiselect = true, Title = "添加到隐藏围栏" };
+        var dialog = new OpenFileDialog { Multiselect = true, Title = "添加到隐藏应用" };
         if (dialog.ShowDialog(this) != true) return;
         foreach (var file in dialog.FileNames)
         {
@@ -70,7 +70,7 @@ public partial class HiddenVaultWindow : Window
 
     private void AddFolder_Click(object sender, RoutedEventArgs e)
     {
-        var dialog = new OpenFolderDialog { Title = "把文件夹添加到隐藏围栏" };
+        var dialog = new OpenFolderDialog { Title = "把文件夹添加到隐藏应用" };
         if (dialog.ShowDialog(this) != true) return;
         _host.AddToHiddenFence(dialog.FolderName);
         RefreshItems();
@@ -96,7 +96,7 @@ public partial class HiddenVaultWindow : Window
         var hasPassword = !string.IsNullOrWhiteSpace(_fence.HiddenPasswordHash);
         if (hasPassword)
         {
-            var current = PasswordDialog.Ask("验证当前密码", "请输入隐藏围栏当前密码");
+            var current = PasswordDialog.Ask("验证当前密码", "请输入隐藏应用当前密码");
             if (current is null) return;
             if (!HiddenVaultService.VerifyPassword(current,
                     _fence.HiddenPasswordHash, _fence.HiddenPasswordSalt))
@@ -106,7 +106,7 @@ public partial class HiddenVaultWindow : Window
             }
         }
 
-        var password = PasswordDialog.Ask("设置隐藏围栏密码",
+        var password = PasswordDialog.Ask("设置隐藏应用密码",
             "输入新密码；留空表示取消密码。密码只锁 FenceDesk 入口，不是文件加密。", confirm: true);
         if (password is null) return;
 
@@ -114,14 +114,14 @@ public partial class HiddenVaultWindow : Window
         {
             _fence.HiddenPasswordHash = null;
             _fence.HiddenPasswordSalt = null;
-            _host.ShowToast("已取消隐藏围栏密码");
+            _host.ShowToast("已取消隐藏应用密码");
         }
         else
         {
             var (hash, salt) = HiddenVaultService.HashPassword(password);
             _fence.HiddenPasswordHash = hash;
             _fence.HiddenPasswordSalt = salt;
-            _host.ShowToast("已设置隐藏围栏密码，请牢记；忘记后无法通过 FenceDesk 解锁");
+            _host.ShowToast("已设置隐藏应用密码，请牢记；忘记后无法通过 FenceDesk 解锁");
         }
 
         _host.SaveNow();

@@ -51,6 +51,19 @@ public partial class SettingsWindow : Window
             AutoStartStatusText.Text = "";
         }
 
+        IdleHideCheck.IsChecked = settings.IdleHideFences;
+        IdleSecondsPanel.IsEnabled = settings.IdleHideFences;
+        var idleSeconds = settings.IdleHideSeconds;
+        Idle10.IsChecked = idleSeconds == 10;
+        Idle15.IsChecked = idleSeconds == 15;
+        Idle30.IsChecked = idleSeconds == 30;
+        Idle60.IsChecked = idleSeconds == 60;
+        if (!Idle10.IsChecked == true && !Idle15.IsChecked == true &&
+            !Idle30.IsChecked == true && !Idle60.IsChecked == true)
+        {
+            // 自定义值：不选中任何档位，但面板仍然可用
+        }
+
         var size = settings.IconSize;
         SizeSmall.IsChecked = size <= 37;
         SizeMedium.IsChecked = size > 37 && size < 46;
@@ -163,6 +176,27 @@ public partial class SettingsWindow : Window
         _host.OpenStartupFolder();
         AutoStartStatusText.Foreground = (Brush)FindResource("TextSecondaryBrush");
         AutoStartStatusText.Text = "已打开启动文件夹；把生成的快捷方式拖进去即可。";
+    }
+
+    private void IdleHideCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        var enabled = IdleHideCheck.IsChecked == true;
+        IdleSecondsPanel.IsEnabled = enabled;
+        _host.SetIdleHideEnabled(enabled);
+    }
+
+    private void IdleSeconds_Click(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        if (sender is not System.Windows.Controls.Primitives.ToggleButton button) return;
+        if (button.Tag is not string tag || !int.TryParse(tag, out var seconds)) return;
+
+        Idle10.IsChecked = seconds == 10;
+        Idle15.IsChecked = seconds == 15;
+        Idle30.IsChecked = seconds == 30;
+        Idle60.IsChecked = seconds == 60;
+        _host.SetIdleHideSeconds(seconds);
     }
 
     private void SizeButton_Click(object sender, RoutedEventArgs e)
