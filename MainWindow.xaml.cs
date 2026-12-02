@@ -59,6 +59,9 @@ public partial class MainWindow : Window
     private bool _initialized;
     private bool _fencesHidden;
     private DateTime? _captureStuckSince;
+    private DateTime _lastIdleDiagUtc = DateTime.MinValue;
+    private bool _idleHidden;
+    private readonly DispatcherTimer _idleHideTimer;
     private bool _watchdogStarted;
     private bool _iconReconcileBusy;
     private DateTime _lastIconReconcileUtc = DateTime.MinValue;
@@ -216,6 +219,11 @@ public partial class MainWindow : Window
         };
         _desktopGuardTimer.Start();
         _lastGuardTick = DateTime.UtcNow;
+
+        // 空闲自动隐藏：让桌面回到纯壁纸，一有输入立刻恢复。
+        _idleHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        _idleHideTimer.Tick += (_, _) => UpdateIdleHideState();
+        _idleHideTimer.Start();
         _lastDesktopRefreshUtc = DateTime.UtcNow;
 
         SourceInitialized += OnSourceInitialized;
@@ -2596,6 +2604,7 @@ public partial class MainWindow : Window
         menu.Items.Add(new Separator());
         AddMenu(menu, "设置", OpenSettings);
         AddMenu(menu, _fencesHidden ? "显示围栏" : "隐藏围栏", () => ToggleFences());
+        menu.Items.Add(BuildIdleHideMenu());
         AddMenu(menu, State.Settings.HideDesktopIcons ? "显示系统桌面图标" : "隐藏系统桌面图标",
             () => _ = SetDesktopIconsVisibilityAsync(!State.Settings.HideDesktopIcons));
         menu.Items.Add(new Separator());
@@ -3469,12 +3478,121 @@ public partial class MainWindow : Window
         LogService.Info("[state] 自动释放卡住的鼠标捕获（" + captured.GetType().Name + "），避免整个桌面点不动");
     }
 
+    /// <summary>
+    /// 空闲自动隐藏：鼠标键盘停了一会儿就把围栏淡出，只留壁纸；
+    /// 任何一次输入都会立刻淡回来。这样不用牺牲可读性去调透明度。
+    /// </summary>
+    private void UpdateIdleHideState()
+    {
+        if (_isClosing || !_initialized) return;
+
+        if (!State.Settings.IdleHideFences)
+        {
+            if (_idleHidden) RestoreFromIdleHide();
+            return;
+        }
+
+        // 用户主动隐藏 / 原桌面模式：交回给原来的逻辑
+        if (_fencesHidden || _originalDesktopMode)
+        {
+            _idleHidden = false;
+            return;
+        }
+
+        // 正在拖动、菜单打开、或正在操作 FenceDesk 自己时不隐藏
+        if (Mouse.Captured is not null) return;
+        if (NativeMethods.GetForegroundWindow() == _hwnd) return;
+
+        var idle = NativeMethods.GetIdleTime();
+        var threshold = Math.Max(3, State.Settings.IdleHideSeconds);
+
+        if ((DateTime.UtcNow - _lastIdleDiagUtc).TotalSeconds >= 5)
+        {
+            _lastIdleDiagUtc = DateTime.UtcNow;
+            DiagMouse($"IDLE idle={idle.TotalSeconds:0.0}s threshold={threshold} hidden={_idleHidden} " +
+                      $"fencesHidden={_fencesHidden} original={_originalDesktopMode} " +
+                      $"canvasVis={FenceCanvas.Visibility} canvasOpacity={FenceCanvas.Opacity:0.##}");
+        }
+
+        if (!_idleHidden)
+        {
+            if (idle.TotalSeconds < threshold) return;
+
+            _idleHidden = true;
+            _lastVisibilityChangeUtc = DateTime.UtcNow;
+            var fade = new DoubleAnimation(FenceCanvas.Opacity, 0, TimeSpan.FromMilliseconds(260))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
+            };
+            fade.Completed += (_, _) =>
+            {
+                if (!_idleHidden) return;
+                FenceCanvas.Visibility = Visibility.Collapsed;
+                FenceCanvas.IsHitTestVisible = false;
+            };
+            FenceCanvas.BeginAnimation(OpacityProperty, fade);
+            LogService.Info($"空闲 {threshold} 秒，自动隐藏围栏");
+        }
+        else if (idle.TotalSeconds < 0.8)
+        {
+            RestoreFromIdleHide();
+        }
+    }
+
+    private void RestoreFromIdleHide()
+    {
+        if (!_idleHidden) return;
+        _idleHidden = false;
+        _lastVisibilityChangeUtc = DateTime.UtcNow;
+        FenceCanvas.Visibility = Visibility.Visible;
+        FenceCanvas.IsHitTestVisible = true;
+        FenceCanvas.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+        });
+        LogService.Info("检测到操作，恢复围栏显示");
+    }
+
+    /// <summary>右键菜单：空闲自动隐藏的开关与延时。</summary>
+    private MenuItem BuildIdleHideMenu()
+    {
+        var menu = new MenuItem { Header = "空闲自动隐藏围栏" };
+        var options = new (string Label, int Seconds)[]
+        {
+            ("关闭", 0), ("10 秒", 10), ("15 秒", 15), ("30 秒", 30), ("60 秒", 60),
+        };
+
+        foreach (var (label, seconds) in options)
+        {
+            var enabled = seconds > 0;
+            var item = new MenuItem
+            {
+                Header = label,
+                IsCheckable = true,
+                IsChecked = enabled
+                    ? State.Settings.IdleHideFences && State.Settings.IdleHideSeconds == seconds
+                    : !State.Settings.IdleHideFences,
+            };
+            item.Click += (_, _) =>
+            {
+                State.Settings.IdleHideFences = enabled;
+                if (enabled) State.Settings.IdleHideSeconds = seconds;
+                if (!enabled) RestoreFromIdleHide();
+                SaveSoon();
+                ShowToast(enabled ? $"空闲 {seconds} 秒后自动隐藏围栏" : "已关闭空闲自动隐藏");
+            };
+            menu.Items.Add(item);
+        }
+
+        return menu;
+    }
+
     private void ReconcileFenceCanvasState()
     {
         if (_isClosing || !_initialized) return;
         if ((DateTime.UtcNow - _lastVisibilityChangeUtc).TotalMilliseconds < 1500) return;
 
-        var shouldShow = !_fencesHidden && !_originalDesktopMode;
+        var shouldShow = !_fencesHidden && !_originalDesktopMode && !_idleHidden;
         if (shouldShow)
         {
             var repaired = false;

@@ -49,6 +49,12 @@ public sealed class AppSettings
     public bool ShowMusicIsland { get; set; } = true;
     public bool LaunchAtLogin { get; set; }
     public bool ShowDock { get; set; } = true;
+
+    /// <summary>空闲时自动隐藏围栏，让桌面回到纯壁纸。</summary>
+    public bool IdleHideFences { get; set; } = true;
+
+    /// <summary>空闲多少秒后自动隐藏围栏。</summary>
+    public int IdleHideSeconds { get; set; } = 15;
     public int IconSize { get; set; } = 42;
     public bool HasInitialized { get; set; }
     public bool WelcomeShown { get; set; }
