@@ -50,6 +50,11 @@ public sealed class AppSettings
     public bool LaunchAtLogin { get; set; }
     public bool ShowDock { get; set; } = true;
 
+    /// <summary>桌面精灵的位置（画布坐标）；null 表示还没拖动过，用默认位置。</summary>
+    public double? MusicIslandX { get; set; }
+
+    public double? MusicIslandY { get; set; }
+
     /// <summary>空闲时自动隐藏围栏，让桌面回到纯壁纸。</summary>
     public bool IdleHideFences { get; set; } = true;
 

@@ -220,6 +220,9 @@ public partial class MainWindow : Window
         _desktopGuardTimer.Start();
         _lastGuardTick = DateTime.UtcNow;
 
+        // 分辨率/任务栏变化后，把精灵限制回画布内。
+        FenceCanvas.SizeChanged += (_, _) => ClampIslandToCanvas();
+
         // 空闲自动隐藏：让桌面回到纯壁纸，一有输入立刻恢复。
         _idleHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _idleHideTimer.Tick += (_, _) => UpdateIdleHideState();
@@ -1488,14 +1491,26 @@ public partial class MainWindow : Window
             _musicIsland = new MusicIslandControl();
             FenceCanvas.Children.Add(_musicIsland);
             Panel.SetZIndex(_musicIsland, 1_000_000);
+            _musicIsland.Moved += (_, _) => SaveIslandPosition();
+
             var width = FenceCanvas.ActualWidth > 1
                 ? FenceCanvas.ActualWidth
                 : SystemParameters.WorkArea.Width;
             var height = FenceCanvas.ActualHeight > 1
                 ? FenceCanvas.ActualHeight
                 : SystemParameters.WorkArea.Height;
-            Canvas.SetLeft(_musicIsland, Math.Max(0, (width - _musicIsland.Width) / 2));
-            Canvas.SetTop(_musicIsland, Math.Max(0, height - _musicIsland.Height - 16));
+
+            // 拖动过的位置要记住，否则每次开机都回到默认位置（看起来像"位置变了"）。
+            if (State.Settings.MusicIslandX is { } savedX && State.Settings.MusicIslandY is { } savedY)
+            {
+                Canvas.SetLeft(_musicIsland, Math.Clamp(savedX, 0, Math.Max(0, width - _musicIsland.Width)));
+                Canvas.SetTop(_musicIsland, Math.Clamp(savedY, 0, Math.Max(0, height - _musicIsland.Height)));
+            }
+            else
+            {
+                Canvas.SetLeft(_musicIsland, Math.Max(0, (width - _musicIsland.Width) / 2));
+                Canvas.SetTop(_musicIsland, Math.Max(0, height - _musicIsland.Height - 16));
+            }
         }
         else
         {
@@ -2866,6 +2881,35 @@ public partial class MainWindow : Window
         }
 
         return IntPtr.Zero;
+    }
+
+    /// <summary>把精灵限制在画布可见范围内（换分辨率、改任务栏高度后）。</summary>
+    private void ClampIslandToCanvas()
+    {
+        if (_musicIsland is null) return;
+        var width = FenceCanvas.ActualWidth;
+        var height = FenceCanvas.ActualHeight;
+        if (width <= 1 || height <= 1) return;
+
+        var left = Canvas.GetLeft(_musicIsland);
+        var top = Canvas.GetTop(_musicIsland);
+        if (double.IsNaN(left) || double.IsNaN(top)) return;
+
+        Canvas.SetLeft(_musicIsland, Math.Clamp(left, 0, Math.Max(0, width - _musicIsland.Width)));
+        Canvas.SetTop(_musicIsland, Math.Clamp(top, 0, Math.Max(0, height - _musicIsland.Height)));
+    }
+
+    /// <summary>把桌面精灵的位置存进设置。</summary>
+    private void SaveIslandPosition()
+    {
+        if (_musicIsland is null) return;
+        var left = Canvas.GetLeft(_musicIsland);
+        var top = Canvas.GetTop(_musicIsland);
+        if (double.IsNaN(left) || double.IsNaN(top)) return;
+
+        State.Settings.MusicIslandX = left;
+        State.Settings.MusicIslandY = top;
+        SaveSoon();
     }
 
     private double IslandLeft()

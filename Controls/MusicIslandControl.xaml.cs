@@ -191,11 +191,16 @@ public partial class MusicIslandControl : UserControl, IDisposable
         _dragging = false;
     }
 
+    /// <summary>拖动结束后触发，用于把位置保存下来。</summary>
+    public event EventHandler? Moved;
+
     /// <summary>结束拖动并确保释放鼠标捕获（幂等）。</summary>
     private void EndIslandDrag()
     {
+        var wasDragging = _dragging;
         _dragging = false;
         if (IsMouseCaptured) ReleaseMouseCapture();
+        if (wasDragging) Moved?.Invoke(this, EventArgs.Empty);
     }
 
     public void Dispose()
