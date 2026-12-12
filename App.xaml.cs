@@ -120,6 +120,9 @@ public partial class App : Application
 
         HiddenVaultService.RegisterExplorerMenu();
 
+        // 跟踪打开的 ToolTip：围栏隐藏时要把悬浮窗一起关掉
+        ToolTipTracker.Register();
+
         var elevatedRestartMarker = Path.Combine(AppPaths.DataDirectory, "elevated-restart.flag");
         var fromElevatedRestart = File.Exists(elevatedRestartMarker);
         if (fromElevatedRestart)

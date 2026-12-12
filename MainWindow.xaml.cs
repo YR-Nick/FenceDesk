@@ -850,6 +850,7 @@ public partial class MainWindow : Window
             FenceCanvas.Visibility = Visibility.Visible;
             FenceCanvas.IsHitTestVisible = true;
             FenceCanvas.Opacity = 1;
+            ToolTipService.SetIsEnabled(FenceCanvas, true);
             FenceCanvas.BeginAnimation(OpacityProperty,
                 new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(170))
                 {
@@ -871,6 +872,10 @@ public partial class MainWindow : Window
         else
         {
             FenceCanvas.IsHitTestVisible = false;
+            // ToolTip 是独立弹出窗口，收起画布不会带走它，必须主动关掉。
+            // 双保险：先按记录关掉已打开的，再临时禁用 ToolTipService（会自动收起当前提示）。
+            ToolTipTracker.CloseAll();
+            ToolTipService.SetIsEnabled(FenceCanvas, false);
             var fade = new DoubleAnimation(FenceCanvas.Opacity, 0, TimeSpan.FromMilliseconds(170))
             {
                 EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
