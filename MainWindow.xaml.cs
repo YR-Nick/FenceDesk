@@ -61,6 +61,8 @@ public partial class MainWindow : Window
     private DateTime? _captureStuckSince;
     private DateTime _lastIdleDiagUtc = DateTime.MinValue;
     private bool _idleAutoHidden;
+    private bool _idleHideArmed;
+    private readonly DateTime _appStartedUtc = DateTime.UtcNow;
     private readonly DispatcherTimer _idleHideTimer;
     private bool _watchdogStarted;
     private bool _iconReconcileBusy;
@@ -69,6 +71,9 @@ public partial class MainWindow : Window
     private DateTime _lastVisibilityChangeUtc = DateTime.MinValue;
     private IconCacheWatcher? _iconCacheWatcher;
     private bool _recycleBinBusy;
+    private bool? _recycleBinIconHasItems;
+    private bool _recycleBinIconBusy;
+    private readonly DispatcherTimer _recycleBinIconTimer;
     private bool _originalDesktopMode;
     private bool _originalDesktopBusy;
     private bool _hideIconsBeforeOriginal;
@@ -227,6 +232,11 @@ public partial class MainWindow : Window
         _idleHideTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _idleHideTimer.Tick += (_, _) => UpdateIdleHideState();
         _idleHideTimer.Start();
+
+        // 回收站图标随内容变化（清空 / 拖入文件）及时刷新。
+        _recycleBinIconTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+        _recycleBinIconTimer.Tick += (_, _) => _ = CheckRecycleBinIconAsync();
+        _recycleBinIconTimer.Start();
         _lastDesktopRefreshUtc = DateTime.UtcNow;
 
         SourceInitialized += OnSourceInitialized;
@@ -477,12 +487,25 @@ public partial class MainWindow : Window
         button.Content = stack;
         button.ContextMenu = BuildSystemIconMenu(label, shellTarget);
         button.Click += (_, _) => OpenSystemShellItem(shellTarget);
+        if (label == "回收站")
+        {
+            button.AllowDrop = true;
+            button.DragOver += RecycleBinIcon_DragOver;
+            button.Drop += RecycleBinIcon_Drop;
+        }
         SystemIconsPanel.Children.Add(button);
 
         _systemIconImages[label] = image;
         _systemIconFallbacks[label] = fallback;
         _systemIconSources[label] = iconSource;
-        _ = LoadSystemIconAsync(iconSource, image, fallback);
+        if (label == "回收站")
+        {
+            _ = RefreshSystemIconAsync(label);
+        }
+        else
+        {
+            _ = LoadSystemIconAsync(iconSource, image, fallback);
+        }
     }
 
     private async Task RefreshSystemIconAsync(string label)
@@ -494,12 +517,55 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (label == "回收站")
+        {
+            // 回收站图标不能只靠 shell:RecycleBinFolder 的图标缓存：清空后它经常还是"有垃圾"的旧图标。
+            // 直接看回收站里有没有东西，再取对应的库存图标（空 / 满）。
+            var count = await Task.Run(RecycleBinService.QueryCount);
+            var hasItems = count > 0;
+            _recycleBinIconHasItems = hasItems;
+
+            var stock = await IconService.GetStockIconAsync(
+                hasItems ? NativeMethods.SIID_RECYCLERFULL : NativeMethods.SIID_RECYCLER);
+            if (stock is null)
+            {
+                IconService.InvalidateShell(source);
+                stock = await IconService.GetShellIconAsync(source);
+            }
+
+            if (stock is null) return;
+            image.Source = stock;
+            fallback.Visibility = Visibility.Collapsed;
+            return;
+        }
+
         IconService.InvalidateShell(source);
         await Task.Delay(220);
         var icon = await IconService.GetShellIconAsync(source);
         if (icon is null) return;
         image.Source = icon;
         fallback.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>定时检查回收站是否为空，变了就换图标（用户在资源管理器里清空也能及时反映）。</summary>
+    private async Task CheckRecycleBinIconAsync()
+    {
+        if (_isClosing || !_initialized || _recycleBinIconBusy) return;
+        if (!_systemIconImages.ContainsKey("回收站")) return;
+
+        _recycleBinIconBusy = true;
+        try
+        {
+            var count = await Task.Run(RecycleBinService.QueryCount);
+            if (count < 0) return;
+            var hasItems = count > 0;
+            if (_recycleBinIconHasItems == hasItems) return;
+            await RefreshSystemIconAsync("回收站");
+        }
+        finally
+        {
+            _recycleBinIconBusy = false;
+        }
     }
 
     private ContextMenu BuildSystemIconMenu(string label, string shellTarget)
@@ -1286,6 +1352,226 @@ public partial class MainWindow : Window
             .ToList();
         occupied.Add(new Rect(WorkAreaRect.Right - 330, WorkAreaRect.Bottom - 82, 330, 82));
         return LayoutService.FindFreeSpot(WorkAreaRect, occupied, width, height);
+    }
+
+    private void RecycleBinIcon_DragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) || e.Data.GetDataPresent(FenceDragPayload.Format)
+            ? DragDropEffects.Move
+            : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void RecycleBinIcon_Drop(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetDataPresent(FenceDragPayload.Format) &&
+            e.Data.GetData(FenceDragPayload.Format) is FenceDragPayload payload)
+        {
+            RecycleDroppedPaths(new[] { payload.Path });
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Data.GetDataPresent(DataFormats.FileDrop) &&
+            e.Data.GetData(DataFormats.FileDrop) is string[] files)
+        {
+            RecycleDroppedPaths(files);
+            e.Handled = true;
+        }
+    }
+
+    /// <summary>拖拽结束后调用：把已经被外部移走/删除的项目从围栏里清掉。</summary>
+    public void AfterExternalDrag()
+    {
+        if (_isClosing) return;
+        var removed = PruneMissingItems(notify: false);
+        if (removed > 0)
+        {
+            SaveSoon();
+            ShowToast($"已清理 {removed} 个已移走的项目");
+        }
+    }
+
+    /// <summary>把拖到回收站图标上的文件/快捷方式移到回收站。</summary>
+    public void RecycleDroppedPaths(IEnumerable<string> paths)
+    {
+        var moved = 0;
+        foreach (var path in paths.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!DesktopService.PathExists(path)) continue;
+            if (!DesktopService.DeleteToRecycleBin(path, out var error))
+            {
+                LogService.Error("拖到回收站失败: " + path + " " + error);
+                ShowToast("移到回收站失败：" + error);
+                continue;
+            }
+
+            RemovePathFromAllFences(path);
+            moved++;
+        }
+
+        if (moved > 0)
+        {
+            SaveSoon();
+            ShowToast($"已将 {moved} 项移到回收站");
+            _ = RefreshSystemIconAsync("回收站");
+        }
+    }
+
+    /// <summary>把外部文件拖进文件夹门户围栏，真实移动到该文件夹。</summary>
+    public void AddExternalFilesToPortal(FenceControl portal, IEnumerable<string> files)
+    {
+        if (!portal.Model.IsPortal || string.IsNullOrWhiteSpace(portal.Model.FolderPath)) return;
+        MovePathsIntoFolder(files, portal.Model.FolderPath);
+    }
+
+    /// <summary>把围栏里的条目拖进文件夹门户围栏。</summary>
+    public void MoveItemToPortal(FenceDragPayload payload, FenceControl portal)
+    {
+        if (!portal.Model.IsPortal || string.IsNullOrWhiteSpace(portal.Model.FolderPath)) return;
+        MovePathsIntoFolder(new[] { payload.Path }, portal.Model.FolderPath);
+    }
+
+    /// <summary>把围栏里的条目拖到某个文件夹上。</summary>
+    public void MoveItemIntoFolder(FenceDragPayload payload, string folderPath)
+    {
+        MovePathsIntoFolder(new[] { payload.Path }, folderPath);
+    }
+
+    /// <summary>把外部文件拖到某个文件夹上。</summary>
+    public void MoveExternalFilesIntoFolder(IEnumerable<string> files, string folderPath)
+    {
+        MovePathsIntoFolder(files, folderPath);
+    }
+
+    /// <summary>把文件/文件夹物理移动进目标文件夹，并同步围栏引用。</summary>
+    private void MovePathsIntoFolder(IEnumerable<string> paths, string folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+        {
+            ShowToast("目标文件夹不存在");
+            return;
+        }
+
+        var folder = Path.GetFullPath(folderPath).TrimEnd('\\');
+        var moved = 0;
+
+        foreach (var path in paths.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (!DesktopService.PathExists(path)) continue;
+
+            try
+            {
+                var source = Path.GetFullPath(path).TrimEnd('\\');
+                var sourceDir = Directory.Exists(source) ? source : Path.GetDirectoryName(source)?.TrimEnd('\\');
+
+                if (string.Equals(sourceDir, folder, StringComparison.OrdinalIgnoreCase)) continue;
+                if (Directory.Exists(source) &&
+                    (string.Equals(source, folder, StringComparison.OrdinalIgnoreCase) ||
+                     folder.StartsWith(source + "\\", StringComparison.OrdinalIgnoreCase)))
+                {
+                    ShowToast("不能把文件夹移动到它自己里面");
+                    continue;
+                }
+
+                var destination = MakeUniqueDestination(folder, Path.GetFileName(source));
+                if (Directory.Exists(source))
+                {
+                    MoveFolder(source, destination);
+                }
+                else
+                {
+                    MoveFile(source, destination);
+                }
+
+                RemovePathFromAllFences(source);
+                if (!string.IsNullOrEmpty(sourceDir)) RefreshPortalsForFolder(sourceDir);
+                moved++;
+            }
+            catch (Exception ex)
+            {
+                LogService.Error("移动到文件夹失败: " + path + " -> " + folderPath, ex);
+                ShowToast("移动失败：" + ex.Message);
+            }
+        }
+
+        if (moved > 0)
+        {
+            SaveSoon();
+            RefreshPortalsForFolder(folderPath);
+            ShowToast($"已移动 {moved} 项到「{Path.GetFileName(folderPath)}」");
+        }
+    }
+
+    private static string MakeUniqueDestination(string folder, string fileName)
+    {
+        var destination = Path.Combine(folder, fileName);
+        if (!File.Exists(destination) && !Directory.Exists(destination)) return destination;
+
+        var stem = Path.GetFileNameWithoutExtension(fileName);
+        var ext = Path.GetExtension(fileName);
+        for (var i = 2; i < 1000; i++)
+        {
+            var candidate = Path.Combine(folder, $"{stem} ({i}){ext}");
+            if (!File.Exists(candidate) && !Directory.Exists(candidate)) return candidate;
+        }
+
+        return Path.Combine(folder, $"{stem} ({DateTime.Now:HHmmss}){ext}");
+    }
+
+    private static void MoveFile(string source, string destination)
+    {
+        try
+        {
+            File.Move(source, destination);
+        }
+        catch (IOException)
+        {
+            // 跨卷时 File.Move 可能失败，退回复制再删除
+            File.Copy(source, destination, overwrite: false);
+            File.Delete(source);
+        }
+    }
+
+    private static void MoveFolder(string source, string destination)
+    {
+        try
+        {
+            Directory.Move(source, destination);
+        }
+        catch (IOException)
+        {
+            CopyDirectory(source, destination);
+            Directory.Delete(source, recursive: true);
+        }
+    }
+
+    private static void CopyDirectory(string source, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        foreach (var file in Directory.EnumerateFiles(source))
+        {
+            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), overwrite: false);
+        }
+
+        foreach (var dir in Directory.EnumerateDirectories(source))
+        {
+            CopyDirectory(dir, Path.Combine(destination, Path.GetFileName(dir)));
+        }
+    }
+
+    private void RefreshPortalsForFolder(string folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath)) return;
+        foreach (var fence in State.Fences.Where(f =>
+                     f.IsPortal &&
+                     !string.IsNullOrWhiteSpace(f.FolderPath) &&
+                     string.Equals(Path.GetFullPath(f.FolderPath).TrimEnd('\\'), Path.GetFullPath(folderPath).TrimEnd('\\'),
+                         StringComparison.OrdinalIgnoreCase)).ToList())
+        {
+            LoadPortalItems(fence, notify: false);
+            if (_fences.TryGetValue(fence.Id, out var control)) control.RefreshVisualState();
+        }
     }
 
     public void AddExternalFiles(FenceControl target, IEnumerable<string> files)
@@ -3562,6 +3848,22 @@ public partial class MainWindow : Window
 
         var idle = NativeMethods.GetIdleTime();
         var threshold = Math.Max(3, State.Settings.IdleHideSeconds);
+
+        // 启动时系统最后输入可能是很久以前（开机/登录留下的空闲），
+        // 如果直接拿来判断，围栏一启动就会被判为空闲而自动隐藏。
+        // 只有检测到"启动之后的真实输入"（空闲时间小于启动后经过的时间）才开始计时。
+        if (!_idleHideArmed)
+        {
+            var uptime = DateTime.UtcNow - _appStartedUtc;
+            if (idle < uptime - TimeSpan.FromMilliseconds(500))
+            {
+                _idleHideArmed = true;
+            }
+            else
+            {
+                return;
+            }
+        }
 
         if ((DateTime.UtcNow - _lastIdleDiagUtc).TotalSeconds >= 5)
         {

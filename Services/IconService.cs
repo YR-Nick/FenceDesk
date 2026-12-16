@@ -50,6 +50,48 @@ public static class IconService
             () => RunOnStaAsync(() => LoadShellCore(p)), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
     }
 
+    /// <summary>
+    /// 读取系统库存图标，例如回收站空/满（SIID_RECYCLER 31 / SIID_RECYCLERFULL 32）。
+    /// 不依赖 shell 对 shell:RecycleBinFolder 的缓存，状态变了立刻能换过来。
+    /// </summary>
+    public static Task<ImageSource?> GetStockIconAsync(int stockIconId)
+    {
+        var key = "stock|" + stockIconId;
+        return ShellCache.GetOrAdd(key, p => new Lazy<Task<ImageSource?>>(
+            () => RunOnStaAsync(() => LoadStockIconCore(stockIconId)), LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+    }
+
+    private static ImageSource? LoadStockIconCore(int stockIconId)
+    {
+        var hIcon = IntPtr.Zero;
+        try
+        {
+            var info = new NativeMethods.SHSTOCKICONINFO
+            {
+                cbSize = (uint)Marshal.SizeOf<NativeMethods.SHSTOCKICONINFO>(),
+            };
+            var hr = NativeMethods.SHGetStockIconInfo(stockIconId,
+                NativeMethods.SHGSI_ICON | NativeMethods.SHGSI_LARGEICON, ref info);
+            if (hr < 0 || info.hIcon == IntPtr.Zero) return null;
+            hIcon = info.hIcon;
+            var source = Imaging.CreateBitmapSourceFromHIcon(
+                hIcon,
+                Int32Rect.Empty,
+                BitmapSizeOptions.FromEmptyOptions());
+            source.Freeze();
+            return source;
+        }
+        catch (Exception ex)
+        {
+            LogService.Error("加载系统库存图标失败: " + stockIconId, ex);
+            return null;
+        }
+        finally
+        {
+            if (hIcon != IntPtr.Zero) NativeMethods.DestroyIcon(hIcon);
+        }
+    }
+
     public static void InvalidateShell(string parsingName)
     {
         if (!string.IsNullOrWhiteSpace(parsingName))

@@ -24,7 +24,7 @@ public static class CategoryRules
         "clion", "android studio", "unity", "unreal", "docker", "postman", "navicat",
         "dbeaver", "xshell", "mobaxterm", "sourcetree", "gitkraken", "eclipse",
         // EDA / 电路设计
-        "立创", "嘉立创", "easyeda", "lceda", "eda", "altium", "ad20", "pads", "cadence",
+        "立创", "嘉立创", "easyeda", "lceda", "altium", "ad20", "pads", "cadence",
         "allegro", "立创商城", "原理图", "pcb",
     };
 
@@ -80,6 +80,9 @@ public static class CategoryRules
         "steam", "game", "游戏", "evil genius", "加速器", "epic", "origin", "battle.net",
         "wegame", "xbox", "minecraft", "英雄联盟", "原神", "崩坏", "永劫", "csgo", "dota",
         "lol", "魔兽", "星际", "模拟器",
+        // 质量效应仙女座这类游戏：以前因为 "Andromeda" 里含 "eda" 被误判成 EDA 开发工具
+        "mass effect", "andromeda", "质量效应", "仙女座", "ea games", "ubisoft", "gog",
+        "riot games", "rockstar", "blizzard", "暴雪", "育碧",
     };
 
     private static readonly string[] DocExtensions =
@@ -188,7 +191,11 @@ public static class CategoryRules
         // 游戏平台的安装目录优先识别，避免被“Program Files”等通用路径干扰。
         if (targetFull.Contains("\\steam\\") || targetFull.Contains("\\steamapps\\") ||
             targetFull.Contains("\\epic games\\") || targetFull.Contains("\\wegame\\") ||
-            targetFull.Contains("\\games\\") || targetFull.Contains("\\game\\"))
+            targetFull.Contains("\\games\\") || targetFull.Contains("\\game\\") ||
+            targetFull.Contains("\\ea games\\") || targetFull.Contains("\\origin games\\") ||
+            targetFull.Contains("\\ubisoft\\") || targetFull.Contains("\\gog games\\") ||
+            targetFull.Contains("\\riot games\\") || targetFull.Contains("\\rockstar games\\") ||
+            targetFull.Contains("\\battle.net\\") || targetFull.Contains("\\blizzard\\"))
         {
             return Games;
         }
@@ -268,5 +275,37 @@ public static class CategoryRules
     }
 
     private static bool ContainsAny(string value, IEnumerable<string> keywords)
-        => keywords.Any(k => value.Contains(k, StringComparison.OrdinalIgnoreCase));
+    {
+        foreach (var keyword in keywords)
+        {
+            if (string.IsNullOrEmpty(keyword)) continue;
+
+            // 很短的纯英文关键词（如 isp、eda、qq、git）要求两侧不是英文字母，
+            // 否则 "display" 会命中 isp、"Andromeda" 会命中 eda，把正常程序划错类。
+            if (IsShortAsciiKeyword(keyword))
+            {
+                var index = 0;
+                while ((index = value.IndexOf(keyword, index, StringComparison.OrdinalIgnoreCase)) >= 0)
+                {
+                    var beforeOk = index == 0 || !IsAsciiLetter(value[index - 1]);
+                    var end = index + keyword.Length;
+                    var afterOk = end >= value.Length || !IsAsciiLetter(value[end]);
+                    if (beforeOk && afterOk) return true;
+                    index++;
+                }
+
+                continue;
+            }
+
+            if (value.Contains(keyword, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsShortAsciiKeyword(string keyword)
+        => keyword.Length <= 4 && keyword.All(c => c < 128 && (char.IsLetterOrDigit(c) || c == '-'));
+
+    private static bool IsAsciiLetter(char c)
+        => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 }

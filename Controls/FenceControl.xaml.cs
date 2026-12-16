@@ -497,10 +497,19 @@ public partial class FenceControl : UserControl
 
         _itemDragging = true;
         var item = _pressedItem;
-        var data = new DataObject(FenceDragPayload.Format, new FenceDragPayload(_model.Id, item.Path));
+
+        // 同时提供自定义格式（围栏之间移动）和标准 FileDrop 格式
+        // （资源管理器文件夹、回收站等外部目标），否则拖出围栏永远"没有反应"。
+        var data = new DataObject();
+        data.SetData(FenceDragPayload.Format, new FenceDragPayload(_model.Id, item.Path));
+        if (!string.IsNullOrWhiteSpace(item.Path) && DesktopService.PathExists(item.Path))
+        {
+            data.SetData(DataFormats.FileDrop, new[] { item.Path });
+        }
+
         try
         {
-            DragDrop.DoDragDrop(this, data, DragDropEffects.Move);
+            DragDrop.DoDragDrop(this, data, DragDropEffects.Move | DragDropEffects.Copy);
         }
         catch (Exception ex)
         {
@@ -510,6 +519,8 @@ public partial class FenceControl : UserControl
         {
             _pressedItem = null;
             _itemDragging = false;
+            // 拖到资源管理器/回收站后文件可能已被移走或删除，及时清理围栏里的失效条目
+            _host.AfterExternalDrag();
         }
     }
 
@@ -517,6 +528,43 @@ public partial class FenceControl : UserControl
     {
         _pressedItem = null;
         _itemDragging = false;
+    }
+
+    private void Item_DragOver(object sender, DragEventArgs e)
+    {
+        if (sender is FrameworkElement element &&
+            element.DataContext is FenceItemModel target &&
+            Directory.Exists(target.Path) &&
+            (e.Data.GetDataPresent(DataFormats.FileDrop) || e.Data.GetDataPresent(FenceDragPayload.Format)))
+        {
+            e.Effects = DragDropEffects.Move;
+            e.Handled = true;
+        }
+    }
+
+    private void Item_Drop(object sender, DragEventArgs e)
+    {
+        if (sender is not FrameworkElement element ||
+            element.DataContext is not FenceItemModel target ||
+            !Directory.Exists(target.Path))
+        {
+            return;
+        }
+
+        if (e.Data.GetDataPresent(FenceDragPayload.Format) &&
+            e.Data.GetData(FenceDragPayload.Format) is FenceDragPayload payload)
+        {
+            _host.MoveItemIntoFolder(payload, target.Path);
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Data.GetDataPresent(DataFormats.FileDrop) &&
+            e.Data.GetData(DataFormats.FileDrop) is string[] files)
+        {
+            _host.MoveExternalFilesIntoFolder(files, target.Path);
+            e.Handled = true;
+        }
     }
 
     private void Item_MouseRightButtonDown(object sender, MouseButtonEventArgs e)
@@ -541,7 +589,10 @@ public partial class FenceControl : UserControl
     {
         if (_model.IsPortal)
         {
-            e.Effects = DragDropEffects.None;
+            // 文件夹门户现在可以直接接收拖入：把真实文件移进门户文件夹
+            e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) || e.Data.GetDataPresent(FenceDragPayload.Format)
+                ? DragDropEffects.Move
+                : DragDropEffects.None;
             e.Handled = true;
             return;
         }
@@ -569,7 +620,31 @@ public partial class FenceControl : UserControl
     {
         if (_model.IsPortal)
         {
-            _host.ShowToast("文件夹门户会实时显示真实文件夹，请直接把文件放进该文件夹。");
+            if (e.Data.GetDataPresent(FenceDragPayload.Format) &&
+                e.Data.GetData(FenceDragPayload.Format) is FenceDragPayload portalPayload)
+            {
+                _host.MoveItemToPortal(portalPayload, this);
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Data.GetDataPresent(DataFormats.FileDrop) &&
+                e.Data.GetData(DataFormats.FileDrop) is string[] portalFiles)
+            {
+                _host.AddExternalFilesToPortal(this, portalFiles);
+                e.Handled = true;
+            }
+
+            return;
+        }
+
+        // 先判断围栏自己的格式：现在拖拽数据里同时带了 FileDrop，
+        // 如果先看 FileDrop，围栏之间拖动会被当成"从外部添加"。
+        if (e.Data.GetDataPresent(FenceDragPayload.Format) &&
+            e.Data.GetData(FenceDragPayload.Format) is FenceDragPayload payload)
+        {
+            _host.MoveItemToFence(payload, this);
+            e.Handled = true;
             return;
         }
 
@@ -577,14 +652,6 @@ public partial class FenceControl : UserControl
             e.Data.GetData(DataFormats.FileDrop) is string[] files)
         {
             _host.AddExternalFiles(this, files);
-            e.Handled = true;
-            return;
-        }
-
-        if (e.Data.GetDataPresent(FenceDragPayload.Format) &&
-            e.Data.GetData(FenceDragPayload.Format) is FenceDragPayload payload)
-        {
-            _host.MoveItemToFence(payload, this);
             e.Handled = true;
         }
     }

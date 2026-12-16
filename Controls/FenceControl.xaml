@@ -104,7 +104,8 @@
                                                 PreviewMouseLeftButtonDown="Item_MouseLeftButtonDown"
                                                 MouseMove="Item_MouseMove"
                                                 MouseLeftButtonUp="Item_MouseLeftButtonUp"
-                                                MouseRightButtonDown="Item_MouseRightButtonDown">
+                                                MouseRightButtonDown="Item_MouseRightButtonDown"
+                                                AllowDrop="True" DragOver="Item_DragOver" Drop="Item_Drop">
                                             <StackPanel VerticalAlignment="Center">
                                                 <Grid Width="{Binding IconSize, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
                                                       Height="{Binding IconSize, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}" HorizontalAlignment="Center">
