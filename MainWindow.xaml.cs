@@ -234,7 +234,7 @@ public partial class MainWindow : Window
         _idleHideTimer.Start();
 
         // 回收站图标随内容变化（清空 / 拖入文件）及时刷新。
-        _recycleBinIconTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
+        _recycleBinIconTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
         _recycleBinIconTimer.Tick += (_, _) => _ = CheckRecycleBinIconAsync();
         _recycleBinIconTimer.Start();
         _lastDesktopRefreshUtc = DateTime.UtcNow;
@@ -551,6 +551,7 @@ public partial class MainWindow : Window
     private async Task CheckRecycleBinIconAsync()
     {
         if (_isClosing || !_initialized || _recycleBinIconBusy) return;
+        if (_fencesHidden || _originalDesktopMode) return;
         if (!_systemIconImages.ContainsKey("回收站")) return;
 
         _recycleBinIconBusy = true;
@@ -2767,6 +2768,7 @@ public partial class MainWindow : Window
             ? "检测到界面短暂停顿，刷新桌面壁纸"
             : "检测到桌面重新成为前台，刷新桌面壁纸");
         _ = RefreshDesktopSurfaceAsync();
+        _ = CheckRecycleBinIconAsync();
     }
 
     private async Task RefreshDesktopSurfaceAsync()
