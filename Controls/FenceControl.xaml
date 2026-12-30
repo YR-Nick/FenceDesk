@@ -12,15 +12,17 @@
              MouseRightButtonDown="Fence_MouseRightButtonDown"
              PreviewMouseLeftButtonDown="Fence_PreviewMouseLeftButtonDown">
     <Grid>
-        <Border x:Name="Shell" CornerRadius="14" BorderThickness="1" BorderBrush="#2AFFFFFF" SnapsToDevicePixels="True">
+        <Border x:Name="Shell" CornerRadius="14" BorderThickness="1" BorderBrush="#3DFFFFFF" SnapsToDevicePixels="True">
+            <!-- 毛玻璃质感：半透明深色玻璃底 + 顶部白色反光 + 细亮边 -->
             <Border.Background>
-                <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
-                    <GradientStop Color="#E61A1E28" Offset="0" />
-                    <GradientStop Color="#D40E1118" Offset="1" />
+                <LinearGradientBrush StartPoint="0,0" EndPoint="0.35,1">
+                    <GradientStop Color="#8F1B202C" Offset="0" />
+                    <GradientStop Color="#76151924" Offset="0.45" />
+                    <GradientStop Color="#640C0F16" Offset="1" />
                 </LinearGradientBrush>
             </Border.Background>
             <Border.Effect>
-                <DropShadowEffect BlurRadius="26" ShadowDepth="7" Direction="270" Opacity="0.5" Color="#000000" />
+                <DropShadowEffect BlurRadius="28" ShadowDepth="8" Direction="270" Opacity="0.40" Color="#000000" />
             </Border.Effect>
             <Grid>
                 <Grid.RowDefinitions>
@@ -28,6 +30,17 @@
                     <RowDefinition Height="1" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
+
+                <Border x:Name="GlassHighlight" Grid.RowSpan="3" CornerRadius="13" IsHitTestVisible="False">
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                            <GradientStop Color="#24FFFFFF" Offset="0" />
+                            <GradientStop Color="#0BFFFFFF" Offset="0.42" />
+                            <GradientStop Color="#00000000" Offset="0.75" />
+                            <GradientStop Color="#12000000" Offset="1" />
+                        </LinearGradientBrush>
+                    </Border.Background>
+                </Border>
 
                 <Border x:Name="Header" Grid.Row="0" Background="Transparent" CornerRadius="14,14,0,0"
                         MouseLeftButtonDown="Header_MouseLeftButtonDown"
