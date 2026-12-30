@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Version = "1.3.74",
+    [string]$Version = "1.3.75",
     [string]$Runtime = "win-x64"
 )
 

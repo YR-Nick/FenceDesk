@@ -357,6 +357,11 @@ public partial class MainWindow : Window
             SetupDesktopWatchers();
             _zOrderTimer.Start();
             _initialized = true;
+            if (DesktopService.HasKeepHiddenMarker)
+            {
+                DesktopService.ClearKeepHiddenMarker();
+                LogService.Info("FenceDesk 已接管桌面，清除关机隐藏标记");
+            }
             UpdateDockVisibility();
             ApplyIconSize(State.Settings.IconSize);
 
@@ -3339,11 +3344,23 @@ public partial class MainWindow : Window
 
         if (DesktopService.AreDesktopIconsHidden())
         {
-            // 只恢复图标，不修改用户的 HideDesktopIcons 设置。
-            LogService.Info("启动恢复桌面图标可见状态");
-            await Task.Run(() => DesktopService.SetDesktopIconsHidden(false, takeOwnership: false, 1800));
-            State.Settings.OwnsHiddenIcons = false;
-            SaveSoon();
+            if (wantHidden)
+            {
+                // 已经处于隐藏状态且用户希望隐藏：直接接管，不要再“恢复→隐藏”，
+                // 否则每次开机围栏启动前都会先闪出凌乱的原生桌面。
+                DesktopService.AdoptOwnershipIfHidden();
+                State.Settings.OwnsHiddenIcons = true;
+                SaveSoon();
+                LogService.Info("桌面图标已处于隐藏状态，直接由 FenceDesk 接管（无闪烁）");
+            }
+            else
+            {
+                // 用户关闭了隐藏图标设置：才恢复可见。
+                LogService.Info("启动恢复桌面图标可见状态");
+                await Task.Run(() => DesktopService.SetDesktopIconsHidden(false, takeOwnership: false, 1800));
+                State.Settings.OwnsHiddenIcons = false;
+                SaveSoon();
+            }
         }
 
         if (wantHidden)
@@ -4122,9 +4139,16 @@ public partial class MainWindow : Window
 
         try
         {
-            DesktopService.RestoreIconsIfOwned();
-            State.Settings.OwnsHiddenIcons = false;
-            _store.Save(State);
+            if (DesktopService.SuppressRestoreForSessionEnding || DesktopService.HasKeepHiddenMarker)
+            {
+                LogService.Info("系统关机/注销：保留桌面图标隐藏状态，下次开机直接接管");
+            }
+            else
+            {
+                DesktopService.RestoreIconsIfOwned();
+                State.Settings.OwnsHiddenIcons = false;
+                _store.Save(State);
+            }
         }
         catch (Exception ex)
         {

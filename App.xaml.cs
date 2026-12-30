@@ -95,12 +95,34 @@ public partial class App : Application
             return;
         }
 
-        // 启动自检：上次若是被强杀 / 直接重启，桌面图标可能还停在隐藏状态。
-        // 这里先无条件恢复可见，保证任何情况下都先有一个正常桌面；
-        // 之后 MainWindow 会按设置重新隐藏并由围栏接管。
+        // 系统关机/注销时保留桌面图标隐藏状态：
+        // 下次开机桌面先只有壁纸，等 FenceDesk 接管后再画围栏，不会先闪出凌乱的原生桌面。
+        SessionEnding += (_, _) =>
+        {
+            try
+            {
+                if (DesktopService.AreDesktopIconsHidden())
+                {
+                    DesktopService.SuppressRestoreForSessionEnding = true;
+                    DesktopService.MarkKeepHiddenOnShutdown();
+                    LogService.Info("系统关机/注销：保留桌面图标隐藏状态，等待下次开机直接接管");
+                }
+            }
+            catch (Exception ex)
+            {
+                LogService.Error("标记关机隐藏状态失败", ex);
+            }
+        };
+
+        // 启动自检：如果是上次系统关机/注销留下的隐藏状态，直接保持隐藏（避免先闪一下原生桌面）；
+        // 否则（上次可能是被强杀 / 直接重启）先恢复可见，保证先有一个正常桌面。
         try
         {
-            if (DesktopService.AreDesktopIconsHidden())
+            if (DesktopService.HasKeepHiddenMarker)
+            {
+                LogService.Info("检测到上次系统关机留下的隐藏状态，跳过启动自检恢复，直接等待围栏接管");
+            }
+            else if (DesktopService.AreDesktopIconsHidden())
             {
                 LogService.Info("启动自检：桌面图标处于隐藏状态，先恢复可见");
                 DesktopService.SetDesktopIconsHidden(false, takeOwnership: false, 2500);
@@ -184,6 +206,9 @@ public partial class App : Application
         catch (Exception ex)
         {
             LogService.Error("Startup failed", ex);
+            DesktopService.ClearKeepHiddenMarker();
+            DesktopService.SuppressRestoreForSessionEnding = false;
+            DesktopService.SetDesktopIconsHidden(false, takeOwnership: false, 2500);
             MessageBox.Show("FenceDesk 启动失败：\n" + ex.Message, "FenceDesk", MessageBoxButton.OK, MessageBoxImage.Error);
             Shutdown(-1);
         }
@@ -218,6 +243,12 @@ public partial class App : Application
 
         // 正常退出会自己恢复图标，这里留一点时间给它先做完。
         Thread.Sleep(1200);
+
+        if (DesktopService.HasKeepHiddenMarker)
+        {
+            LogService.Info("看门狗：检测到系统关机标记，保留桌面图标隐藏状态");
+            return 0;
+        }
 
         try
         {

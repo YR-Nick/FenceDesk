@@ -652,8 +652,49 @@ public static class DesktopService
         }
     }
 
+    /// <summary>系统关机/注销过程中，不要恢复桌面图标，让下次开机直接保持"已接管"的干净桌面。</summary>
+    public static bool SuppressRestoreForSessionEnding { get; set; }
+
+    private static string KeepHiddenMarkerPath =>
+        Path.Combine(AppPaths.DataDirectory, "keep-hidden-on-shutdown.flag");
+
+    public static bool HasKeepHiddenMarker => File.Exists(KeepHiddenMarkerPath);
+
+    public static void MarkKeepHiddenOnShutdown()
+    {
+        try
+        {
+            Directory.CreateDirectory(AppPaths.DataDirectory);
+            File.WriteAllText(KeepHiddenMarkerPath, DateTime.Now.ToString("O"));
+        }
+        catch
+        {
+            // 标记失败不影响退出流程
+        }
+    }
+
+    public static void ClearKeepHiddenMarker()
+    {
+        try
+        {
+            if (File.Exists(KeepHiddenMarkerPath)) File.Delete(KeepHiddenMarkerPath);
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
     public static void RestoreIconsIfOwned()
     {
+        // 系统关机 / 注销时保留隐藏状态：下次登录时桌面先只有壁纸，
+        // 等 FenceDesk 接管后再画出围栏，不会先闪出一片凌乱的原生桌面。
+        if (SuppressRestoreForSessionEnding || HasKeepHiddenMarker)
+        {
+            LogService.Info("保留桌面图标隐藏状态（系统关机/重启）");
+            return;
+        }
+
         // 只要图标处于隐藏状态，退出/异常恢复时都强制恢复可见。
         // 不再依赖 _ownsHiddenIcons：崩溃或状态文件丢失时它可能已经不可靠，
         // 结果就是 HideIcons=1 残留、桌面一直空白。
