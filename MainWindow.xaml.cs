@@ -3383,6 +3383,13 @@ public partial class MainWindow : Window
             await ApplyDesktopIconStateAsync(false, takeOwnership: false, notify: false);
         }
 
+        // 图标隐藏时必须有看门狗：即使走的是"直接接管已隐藏图标"的快速路径，
+        // 也要补上看门狗，否则主进程被强杀后没人恢复桌面图标。
+        if (wantHidden && DesktopService.AreDesktopIconsHidden())
+        {
+            StartIconWatchdog();
+        }
+
         // 开机启动项必须指向当前这个 exe：升级到新目录、或旧版本遗留了别的路径时，
         // 这里自动改写，否则下次登录会去启动一个已经不存在的程序（桌面就空了）。
         if (State.Settings.HideDesktopIcons || State.Settings.LaunchAtLogin)
