@@ -1293,8 +1293,9 @@ public partial class MainWindow : Window
 
         var screenWidth = SystemParameters.PrimaryScreenWidth;
         MinimalMenuWindow.MenuEdge? edge = null;
-        if (point.Y <= 3) edge = MinimalMenuWindow.MenuEdge.Top;
-        else if (point.X <= 3) edge = MinimalMenuWindow.MenuEdge.Left;
+        // 顶部菜单已取消：只保留左右边缘，顶部整条区域（含两个上角）都不触发。
+        if (point.Y <= 3) return;
+        if (point.X <= 3) edge = MinimalMenuWindow.MenuEdge.Left;
         else if (point.X >= screenWidth - 4) edge = MinimalMenuWindow.MenuEdge.Right;
         if (edge is null) return;
 
