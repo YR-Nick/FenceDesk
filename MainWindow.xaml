@@ -72,6 +72,9 @@
             </StackPanel>
         </Border>
 
+        <Canvas x:Name="StartupAnimationCanvas" IsHitTestVisible="False"
+                ClipToBounds="True" Visibility="Collapsed" />
+
         <Border x:Name="Toast" HorizontalAlignment="Center" VerticalAlignment="Bottom"
                 Margin="0,0,0,84" Padding="13,8" CornerRadius="10"
                 Background="#F0191D26" BorderBrush="#2AFFFFFF" BorderThickness="1"

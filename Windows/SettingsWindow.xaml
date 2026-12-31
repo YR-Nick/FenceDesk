@@ -74,6 +74,10 @@
                     <TextBlock Text="外观" Foreground="#33D6C0" FontSize="10.5" FontWeight="SemiBold" Margin="0,0,0,10" />
                     <CheckBox x:Name="ShowDockCheck" Content="显示右下角控制条"
                               Click="ShowDockCheck_Click" />
+                    <CheckBox x:Name="MinimalModeCheck" Content="简约模式（桌面只保留必要图标）"
+                              Click="MinimalModeCheck_Click" Margin="0,14,0,0" />
+                    <TextBlock Text="桌面只显示此电脑、回收站、网络、桌面精灵和右下角控制条；鼠标移到屏幕上/左/右边缘呼出应用分类菜单，Esc 也能打开。"
+                               Foreground="#8B96A9" FontSize="10" Margin="0,3,0,0" TextWrapping="Wrap" />
                     <Grid Margin="0,16,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -151,7 +155,7 @@
                                    RenderOptions.BitmapScalingMode="HighQuality" />
                         </Border>
                         <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="11,0,0,0">
-                            <TextBlock Text="FenceDesk 1.3.77" Foreground="#DDE4EE" FontSize="11.5" />
+                            <TextBlock Text="FenceDesk 1.4.0" Foreground="#DDE4EE" FontSize="11.5" />
                             <TextBlock Text="一个受 Fences 启发的 Windows 桌面整理工具。所有桌面文件都留在原位。"
                                        Foreground="#8792A5" FontSize="9.5" TextWrapping="Wrap" Margin="0,2,0,0" />
                         </StackPanel>

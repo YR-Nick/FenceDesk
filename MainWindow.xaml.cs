@@ -55,9 +55,14 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, Image> _systemIconImages = new();
     private readonly Dictionary<string, TextBlock> _systemIconFallbacks = new();
     private readonly Dictionary<string, string> _systemIconSources = new();
+    private readonly Dictionary<string, Button> _systemIconButtons = new();
 
     private bool _initialized;
     private bool _fencesHidden;
+    private bool _minimalMode;
+    private MinimalMenuWindow? _minimalMenu;
+    private DateTime _lastMinimalMenuClosedUtc = DateTime.MinValue;
+    private DateTime _lastMinimalEdgeOpenUtc = DateTime.MinValue;
     private DateTime? _captureStuckSince;
     private DateTime _lastIdleDiagUtc = DateTime.MinValue;
     private bool _idleAutoHidden;
@@ -151,6 +156,8 @@ public partial class MainWindow : Window
             State.Settings.SettingsMigrationVersion = 1;
             _store.Save(State);
         }
+
+        _minimalMode = State.Settings.MinimalMode;
 
         _saveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
         _saveTimer.Tick += (_, _) =>
@@ -323,12 +330,14 @@ public partial class MainWindow : Window
             _tray.UpdateHidden(_fencesHidden);
 
             _mouseHook = new MouseHook();
+            _mouseHook.MouseMoved += point => HandleMinimalEdgeMouseMove(point);
             _mouseHook.PossibleDesktopDoubleClick += screenPoint =>
                 Dispatcher.BeginInvoke(new Action(() => HandleDesktopDoubleClick(screenPoint)));
             _mouseHook.ShowDesktopClicked += () =>
                 Dispatcher.BeginInvoke(new Action(HandleShowDesktopClicked));
             _mouseHook.LeftButtonDown += point =>
             {
+                CloseMinimalMenuIfOutside(point);
                 if (!_desktopAttached) return;
                 try
                 {
@@ -340,7 +349,11 @@ public partial class MainWindow : Window
                 }
             };
 
-            _keyboardHook = new KeyboardHook { TryHandle = TryHandleShortcut };
+            _keyboardHook = new KeyboardHook
+            {
+                TryHandle = TryHandleShortcut,
+                TryHandleKey = TryHandleMinimalKey,
+            };
             UpdateMusicIsland();
 
             // 图标缓存（iconcache_*.db）被重建时自动重读图标，不需要重启程序。
@@ -379,6 +392,7 @@ public partial class MainWindow : Window
             }
 
             _ = InitializeDesktopIconsAsync();
+            _ = PlayStartupAnimationAsync();
             // 桌面层模式下 Show() 会把窗口抬到最前，显示完成后立刻压回桌面窗口之上。
             _ = Dispatcher.BeginInvoke(new Action(() =>
             {
@@ -499,6 +513,7 @@ public partial class MainWindow : Window
             button.Drop += RecycleBinIcon_Drop;
         }
         SystemIconsPanel.Children.Add(button);
+        _systemIconButtons[label] = button;
 
         _systemIconImages[label] = image;
         _systemIconFallbacks[label] = fallback;
@@ -738,9 +753,15 @@ public partial class MainWindow : Window
     private void UpdateSystemIconsVisibility()
     {
         SystemIconsPanel.Visibility =
-            !_originalDesktopMode && !_fencesHidden && State.Settings.HideDesktopIcons
+            !_originalDesktopMode && !_fencesHidden &&
+            (State.Settings.HideDesktopIcons || _minimalMode)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
+
+        if (_systemIconButtons.TryGetValue("用户文件夹", out var userFolderButton))
+        {
+            userFolderButton.Visibility = _minimalMode ? Visibility.Collapsed : Visibility.Visible;
+        }
     }
 
     private FenceControl AddFenceControl(FenceModel fence, bool animate)
@@ -748,6 +769,7 @@ public partial class MainWindow : Window
         var control = new FenceControl(fence, this)
         {
             IconSize = State.Settings.IconSize,
+            Visibility = _minimalMode ? Visibility.Collapsed : Visibility.Visible,
         };
         Canvas.SetLeft(control, fence.X);
         Canvas.SetTop(control, fence.Y);
@@ -943,6 +965,7 @@ public partial class MainWindow : Window
         }
         else
         {
+            CloseMinimalMenu();
             FenceCanvas.IsHitTestVisible = false;
             // ToolTip 是独立弹出窗口，收起画布不会带走它，必须主动关掉。
             // 双保险：先按记录关掉已打开的，再临时禁用 ToolTipService（会自动收起当前提示）。
@@ -1003,6 +1026,329 @@ public partial class MainWindow : Window
         State.Settings.ShowDock = visible;
         UpdateDockVisibility();
         SaveSoon();
+    }
+
+    /// <summary>切换简约模式：桌面只保留必要图标，其余内容从围栏菜单里进入。</summary>
+    public void SetMinimalMode(bool enabled)
+    {
+        if (_minimalMode == enabled)
+        {
+            State.Settings.MinimalMode = enabled;
+            SaveSoon();
+            return;
+        }
+
+        _minimalMode = enabled;
+        State.Settings.MinimalMode = enabled;
+        CloseMinimalMenu();
+
+        if (enabled)
+        {
+            if (_idleAutoHidden) RestoreFromIdleHide();
+            if (_fencesHidden) ToggleFences(true, fromIdle: true);
+            // 简约模式要求桌面上不出现原生桌面图标
+            State.Settings.HideDesktopIcons = true;
+            _ = ApplyDesktopIconStateAsync(true, takeOwnership: true, notify: false);
+        }
+
+        ApplyMinimalFenceVisibility();
+        UpdateSystemIconsVisibility();
+        UpdateDockVisibility();
+        SaveSoon();
+        ShowToast(enabled
+            ? "简约模式已开启 · 鼠标移到屏幕边缘呼出应用菜单"
+            : "简约模式已关闭");
+    }
+
+    private void ApplyMinimalFenceVisibility()
+    {
+        foreach (var control in _fences.Values)
+        {
+            control.Visibility = _minimalMode ? Visibility.Collapsed : Visibility.Visible;
+        }
+    }
+
+    /// <summary>
+    /// 启动时播放一次"图标被有序收录"动画；简约模式下图标有序飞出屏幕外。
+    /// 只是覆盖在桌面层的装饰动画，不拦截鼠标，也不改变任何真实文件。
+    /// </summary>
+    private async Task PlayStartupAnimationAsync()
+    {
+        if (_isClosing || !_initialized) return;
+        await Task.Delay(650);
+        if (_isClosing) return;
+        if (!_minimalMode && _fencesHidden) return;
+
+        var screenWidth = RootGrid.ActualWidth > 1 ? RootGrid.ActualWidth : Width;
+        var screenHeight = RootGrid.ActualHeight > 1 ? RootGrid.ActualHeight : Height;
+        if (screenWidth <= 1 || screenHeight <= 1) return;
+
+        var planned = new List<(FenceItemModel Item, int ItemIndex, double StartX, double StartY,
+            double TargetX, double TargetY, double Size)>();
+        var index = 0;
+        const int maxItems = 60;
+
+        foreach (var fence in State.Fences)
+        {
+            if (planned.Count >= maxItems) break;
+            if (fence.IsHidden || fence.IsPortal || fence.Items.Count == 0) continue;
+
+            var columns = Math.Max(1, (int)((fence.Width - 20) / 80.0));
+            var visibleRows = Math.Max(1, (int)((fence.Height - 60) / 88.0));
+            var limit = _minimalMode ? fence.Items.Count : Math.Min(fence.Items.Count, columns * visibleRows);
+
+            for (var i = 0; i < limit && planned.Count < maxItems; i++)
+            {
+                var item = fence.Items[i];
+                var size = Math.Clamp(State.Settings.IconSize, 34, 44);
+
+                var gridRows = Math.Max(1, (int)((screenHeight - 40) / 92));
+                var col = index / gridRows;
+                var row = index % gridRows;
+                var startX = 22 + col * 88;
+                var startY = 22 + row * 92;
+
+                double targetX;
+                double targetY;
+                if (_minimalMode)
+                {
+                    if (startX < screenWidth / 2)
+                    {
+                        targetX = -size - 30;
+                        targetY = startY;
+                    }
+                    else
+                    {
+                        targetX = screenWidth + 30;
+                        targetY = startY;
+                    }
+                }
+                else
+                {
+                    if (!_fences.TryGetValue(fence.Id, out var control)) continue;
+                    var fenceX = Canvas.GetLeft(control);
+                    var fenceY = Canvas.GetTop(control);
+                    if (double.IsNaN(fenceX)) fenceX = fence.X;
+                    if (double.IsNaN(fenceY)) fenceY = fence.Y;
+                    var itemCol = i % columns;
+                    var itemRow = i / columns;
+                    targetX = fenceX + 8 + itemCol * 80 + 34;
+                    targetY = fenceY + 50 + itemRow * 88 + 34;
+                }
+
+                planned.Add((item, i, startX, startY, targetX, targetY, size));
+                index++;
+            }
+        }
+
+        if (planned.Count == 0) return;
+
+        // 先把动画要用到的图标准备好，避免一开始全是占位方块
+        var iconSources = new ImageSource?[planned.Count];
+        await Task.WhenAll(planned.Select(async (entry, i) =>
+        {
+            var icon = entry.Item.Icon;
+            if (icon is null)
+            {
+                var target = entry.Item.Path.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)
+                    ? DesktopService.ResolveShortcutTarget(entry.Item.Path)
+                    : null;
+                try { icon = await IconService.GetAsync(entry.Item.Path, target); }
+                catch { icon = null; }
+            }
+
+            iconSources[i] = icon;
+        }));
+        if (_isClosing) return;
+
+        var ghosts = new List<(FrameworkElement Visual, double StartX, double StartY,
+            double TargetX, double TargetY)>();
+        for (var p = 0; p < planned.Count; p++)
+        {
+            var entry = planned[p];
+            FrameworkElement visual;
+            if (iconSources[p] is { } icon)
+            {
+                visual = new Image
+                {
+                    Width = entry.Size,
+                    Height = entry.Size,
+                    Source = icon,
+                    Stretch = Stretch.Uniform,
+                };
+            }
+            else
+            {
+                var label = string.IsNullOrWhiteSpace(entry.Item.DisplayName)
+                    ? "?"
+                    : entry.Item.DisplayName[..1];
+                visual = new Border
+                {
+                    Width = entry.Size,
+                    Height = entry.Size,
+                    CornerRadius = new CornerRadius(8),
+                    Background = new SolidColorBrush(Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF)),
+                    Child = new TextBlock
+                    {
+                        Text = label,
+                        Foreground = Brushes.White,
+                        FontSize = 16,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    },
+                };
+            }
+
+            Canvas.SetLeft(visual, entry.StartX);
+            Canvas.SetTop(visual, entry.StartY);
+            visual.RenderTransform = new TranslateTransform();
+            StartupAnimationCanvas.Children.Add(visual);
+            ghosts.Add((visual, entry.StartX, entry.StartY, entry.TargetX, entry.TargetY));
+        }
+
+        StartupAnimationCanvas.Visibility = Visibility.Visible;
+        LogService.Info($"启动动画：{ghosts.Count} 个图标" + (_minimalMode ? "有序飞离屏幕" : "有序收录进围栏"));
+        var gap = ghosts.Count > 1 ? Math.Min(34.0, 1150.0 / (ghosts.Count - 1)) : 0;
+        const double durationMs = 520;
+
+        for (var i = 0; i < ghosts.Count; i++)
+        {
+            var ghost = ghosts[i];
+            var begin = TimeSpan.FromMilliseconds(i * gap);
+            var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
+            var translate = (TranslateTransform)ghost.Visual.RenderTransform;
+            translate.BeginAnimation(TranslateTransform.XProperty,
+                new DoubleAnimation(0, ghost.TargetX - ghost.StartX,
+                    TimeSpan.FromMilliseconds(durationMs)) { BeginTime = begin, EasingFunction = ease });
+            translate.BeginAnimation(TranslateTransform.YProperty,
+                new DoubleAnimation(0, ghost.TargetY - ghost.StartY,
+                    TimeSpan.FromMilliseconds(durationMs)) { BeginTime = begin, EasingFunction = ease });
+            ghost.Visual.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(220))
+                {
+                    BeginTime = begin + TimeSpan.FromMilliseconds(durationMs - 220),
+                    EasingFunction = ease,
+                });
+        }
+
+        await Task.Delay((int)(ghosts.Count * gap + durationMs + 150));
+        if (_isClosing) return;
+        StartupAnimationCanvas.Children.Clear();
+        StartupAnimationCanvas.Visibility = Visibility.Collapsed;
+    }
+    private void CloseMinimalMenu()
+    {
+        if (_minimalMenu is null) return;
+        try { _minimalMenu.Close(); } catch { }
+        _minimalMenu = null;
+    }
+
+    private void OpenMinimalMenu(MinimalMenuWindow.MenuEdge edge, bool keyboardMode,
+        double anchorX, double anchorY)
+    {
+        if (_isClosing || !_minimalMode || !_initialized) return;
+        if (_minimalMenu is { IsVisible: true }) return;
+
+        var categories = State.Fences
+            .Where(f => !f.IsHidden && !f.IsPortal && f.Items.Count > 0)
+            .ToList();
+        if (categories.Count == 0)
+        {
+            ShowToast("简约模式：还没有可以显示的应用分类");
+            return;
+        }
+
+        var menu = new MinimalMenuWindow(this, categories, edge, anchorX, anchorY, keyboardMode);
+        menu.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_minimalMenu, menu)) _minimalMenu = null;
+            _lastMinimalMenuClosedUtc = DateTime.UtcNow;
+        };
+        _minimalMenu = menu;
+        menu.Show();
+    }
+
+    private void HandleMinimalEdgeMouseMove(Point point)
+    {
+        if (!_minimalMode || _isClosing || !_initialized) return;
+        if (_minimalMenu is { IsVisible: true }) return;
+
+        var now = DateTime.UtcNow;
+        if ((now - _lastMinimalMenuClosedUtc).TotalMilliseconds < 450) return;
+
+        var foreground = NativeMethods.GetForegroundWindow();
+        if (foreground != _hwnd && !NativeMethods.IsDesktopWindow(foreground)) return;
+
+        var screenWidth = SystemParameters.PrimaryScreenWidth;
+        MinimalMenuWindow.MenuEdge? edge = null;
+        if (point.Y <= 3) edge = MinimalMenuWindow.MenuEdge.Top;
+        else if (point.X <= 3) edge = MinimalMenuWindow.MenuEdge.Left;
+        else if (point.X >= screenWidth - 4) edge = MinimalMenuWindow.MenuEdge.Right;
+        if (edge is null) return;
+        if ((now - _lastMinimalEdgeOpenUtc).TotalMilliseconds < 500) return;
+
+        _lastMinimalEdgeOpenUtc = now;
+        Dispatcher.BeginInvoke(new Action(() =>
+            OpenMinimalMenu(edge.Value, keyboardMode: false, point.X, point.Y)));
+    }
+
+    /// <summary>全局键盘钩子：菜单打开时转发方向键/回车/Esc；菜单关闭时 Esc 可唤出菜单。</summary>
+    private bool TryHandleMinimalKey(int vkCode)
+    {
+        if (_minimalMenu is { IsVisible: true } menu)
+        {
+            return menu.HandleGlobalKey(vkCode);
+        }
+
+        return vkCode == 0x1B && TryHandleMinimalEscape();
+    }
+
+    private void CloseMinimalMenuIfOutside(Point point)
+    {
+        if (_minimalMenu is not { IsVisible: true } menu) return;
+
+        try
+        {
+            var handle = new WindowInteropHelper(menu).Handle;
+            if (handle == IntPtr.Zero) return;
+            if (!NativeMethods.GetWindowRect(handle, out var rect)) return;
+            if (point.X >= rect.Left && point.X <= rect.Right &&
+                point.Y >= rect.Top && point.Y <= rect.Bottom)
+            {
+                return;
+            }
+
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (ReferenceEquals(_minimalMenu, menu)) menu.Close();
+            }));
+        }
+        catch
+        {
+            // 关闭过程中忽略
+        }
+    }
+
+    /// <summary>ESC：桌面在前台且没有其它菜单/对话框占用时，唤出简约模式菜单。</summary>
+    private bool TryHandleMinimalEscape()
+    {
+        if (!_minimalMode || _isClosing || !_initialized) return false;
+        if (_minimalMenu is { IsVisible: true }) return false;
+
+        var foreground = NativeMethods.GetForegroundWindow();
+        if (foreground != _hwnd && !NativeMethods.IsDesktopWindow(foreground)) return false;
+
+        if (Application.Current is { } app &&
+            app.Windows.OfType<Window>().Any(w => !ReferenceEquals(w, this) && w.IsVisible && w.IsActive))
+        {
+            return false;
+        }
+
+        var workArea = SystemParameters.WorkArea;
+        Dispatcher.BeginInvoke(new Action(() =>
+            OpenMinimalMenu(MinimalMenuWindow.MenuEdge.Left, keyboardMode: true, 0,
+                workArea.Top + workArea.Height / 2)));
+        return true;
     }
 
     public void OpenSearch()
@@ -2699,9 +3045,7 @@ public partial class MainWindow : Window
                 FenceCanvas.Visibility = Visibility.Visible;
                 FenceCanvas.IsHitTestVisible = true;
                 Dock.Visibility = State.Settings.ShowDock ? Visibility.Visible : Visibility.Collapsed;
-                SystemIconsPanel.Visibility = State.Settings.HideDesktopIcons
-                    ? Visibility.Visible
-                    : Visibility.Collapsed;
+                UpdateSystemIconsVisibility();
             }
             EnsureAboveDesktop();
         }
@@ -3340,7 +3684,7 @@ public partial class MainWindow : Window
         await Task.Delay(250);
         if (_isClosing) return;
 
-        var wantHidden = State.Settings.HideDesktopIcons;
+        var wantHidden = State.Settings.HideDesktopIcons || State.Settings.MinimalMode;
 
         if (DesktopService.AreDesktopIconsHidden())
         {
@@ -3855,6 +4199,13 @@ public partial class MainWindow : Window
     {
         if (_isClosing || !_initialized) return;
 
+        // 简约模式已经有干净桌面，不再自动隐藏必要图标和控制条
+        if (_minimalMode)
+        {
+            if (_idleAutoHidden) RestoreFromIdleHide();
+            return;
+        }
+
         if (!State.Settings.IdleHideFences)
         {
             if (_idleAutoHidden) RestoreFromIdleHide();
@@ -4127,6 +4478,7 @@ public partial class MainWindow : Window
     {
         if (_isClosing) return;
         _isClosing = true;
+        CloseMinimalMenu();
 
         _saveTimer.Stop();
         _toastTimer.Stop();

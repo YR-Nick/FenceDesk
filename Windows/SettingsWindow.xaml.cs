@@ -35,6 +35,7 @@ public partial class SettingsWindow : Window
         IncludeHiddenCheck.IsChecked = settings.IncludeHiddenDesktopItems;
         MusicIslandCheck.IsChecked = settings.ShowMusicIsland;
         ShowDockCheck.IsChecked = settings.ShowDock;
+        MinimalModeCheck.IsChecked = settings.MinimalMode;
         AutoStartCheck.IsChecked = DesktopService.IsAutoStartEnabled();
         if (AutoStartCheck.IsChecked == true)
         {
@@ -111,6 +112,13 @@ public partial class SettingsWindow : Window
         _host.State.Settings.IncludeHiddenDesktopItems = IncludeHiddenCheck.IsChecked == true;
         _host.SetMusicIslandEnabled(MusicIslandCheck.IsChecked == true);
         _host.SaveSettings();
+    }
+
+    private void MinimalModeCheck_Click(object sender, RoutedEventArgs e)
+    {
+        if (_initializing) return;
+        _host.SetMinimalMode(MinimalModeCheck.IsChecked == true);
+        HideIconsCheck.IsChecked = _host.State.Settings.HideDesktopIcons;
     }
 
     private void ShowDockCheck_Click(object sender, RoutedEventArgs e)

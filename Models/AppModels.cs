@@ -50,6 +50,9 @@ public sealed class AppSettings
     public bool LaunchAtLogin { get; set; }
     public bool ShowDock { get; set; } = true;
 
+    /// <summary>简约模式：桌面只保留此电脑/回收站/网络、桌面精灵和控制条，边缘呼出应用菜单。</summary>
+    public bool MinimalMode { get; set; }
+
     /// <summary>桌面精灵的位置（画布坐标）；null 表示还没拖动过，用默认位置。</summary>
     public double? MusicIslandX { get; set; }
 

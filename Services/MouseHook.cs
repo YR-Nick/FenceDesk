@@ -18,6 +18,7 @@ public sealed class MouseHook : IDisposable
     public event Action<Point>? PossibleDesktopDoubleClick;
     public event Action<Point>? LeftButtonDown;
     public event Action? ShowDesktopClicked;
+    public event Action<Point>? MouseMoved;
 
     public MouseHook()
     {
@@ -38,7 +39,12 @@ public sealed class MouseHook : IDisposable
     {
         try
         {
-            if (nCode >= 0 && wParam == new IntPtr(NativeMethods.WM_LBUTTONDOWN))
+            if (nCode >= 0 && wParam == new IntPtr(NativeMethods.WM_MOUSEMOVE))
+            {
+                var moveData = Marshal.PtrToStructure<NativeMethods.MSLLHOOKSTRUCT>(lParam);
+                MouseMoved?.Invoke(new Point(moveData.pt.X, moveData.pt.Y));
+            }
+            else if (nCode >= 0 && wParam == new IntPtr(NativeMethods.WM_LBUTTONDOWN))
             {
                 var data = Marshal.PtrToStructure<NativeMethods.MSLLHOOKSTRUCT>(lParam);
                 if (IsShowDesktopButton(data.pt))

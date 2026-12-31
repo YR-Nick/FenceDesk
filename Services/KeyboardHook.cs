@@ -20,6 +20,7 @@ public sealed class KeyboardHook : IDisposable
     private const int VkDelete = 0x2E;
     private const int VkC = 0x43;
     private const int VkV = 0x56;
+    private const int VkEscape = 0x1B;
 
     private readonly NativeMethods.LowLevelKeyboardProc _proc;
     private IntPtr _hook;
@@ -27,6 +28,8 @@ public sealed class KeyboardHook : IDisposable
     private bool _disposed;
 
     public Func<FenceShortcut, bool>? TryHandle { get; set; }
+    /// <summary>菜单可见时的全局按键导航（上下左右/回车/Esc），返回 true 表示已消费。</summary>
+    public Func<int, bool>? TryHandleKey { get; set; }
 
     public KeyboardHook()
     {
@@ -52,6 +55,12 @@ public sealed class KeyboardHook : IDisposable
                 var data = Marshal.PtrToStructure<NativeMethods.KBDLLHOOKSTRUCT>(lParam);
                 var control = (NativeMethods.GetKeyState(VkControl) & 0x8000) != 0;
                 var alt = (NativeMethods.GetKeyState(VkMenu) & 0x8000) != 0;
+
+                if (!control && !alt && TryHandleKey?.Invoke((int)data.vkCode) == true)
+                {
+                    _lastHandledTick = Environment.TickCount64;
+                    return new IntPtr(1);
+                }
 
                 FenceShortcut? shortcut = null;
                 if (control && !alt && data.vkCode == VkC)
