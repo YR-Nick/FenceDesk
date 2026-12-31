@@ -1279,8 +1279,8 @@ public partial class MainWindow : Window
     private void HandleMinimalEdgeMouseMove(Point point)
     {
         if (!_minimalMode || _isClosing || !_initialized) return;
-        // 鼠标钩子回调运行在钩子线程，切回 UI 线程后再读取菜单窗口状态。
-        Dispatcher.BeginInvoke(new Action(() => HandleMinimalEdgeOnUi(point)));
+        // 贴边触发用最高优先级调度，避免排在普通鼠标消息后面产生“慢半拍”的感觉。
+        Dispatcher.BeginInvoke(new Action(() => HandleMinimalEdgeOnUi(point)), DispatcherPriority.Send);
     }
 
     private void HandleMinimalEdgeOnUi(Point point)
@@ -1300,11 +1300,38 @@ public partial class MainWindow : Window
         if (edge is null) return;
         // 只有桌面处于前台时才响应边缘，避免在使用其他软件时弹出菜单遮挡界面。
         // 仅在光标真正到达边缘时读取一次前台窗口；不截图，也不启动常驻监测。
-        if (!IsDesktopOrSelfForeground()) return;
+        if (!CanOpenMinimalEdgeMenuAt(point)) return;
 
         _lastMinimalEdgeOpenUtc = now;
         LogService.Info($"简约菜单：{edge} 边缘触发 ({point.X:0},{point.Y:0})");
         OpenMinimalMenu(edge.Value, keyboardMode: false, point.X, point.Y);
+    }
+
+    /// <summary>
+    /// 边缘菜单是否允许弹出：
+    /// - 桌面（或本程序的桌面层窗口）在前台：允许；
+    /// - 其他软件最小化后，Windows 可能把前台交给任务栏，此时只要光标所在的边缘
+    ///   确实露出桌面（而不是被别的窗口盖住）：也允许；
+    /// - 浏览器、聊天软件等普通窗口在前台：不允许，避免菜单遮挡正在使用的界面。
+    /// 只做同步的窗口状态查询，不截图、不轮询、不新增常驻监测。
+    /// </summary>
+    private bool CanOpenMinimalEdgeMenuAt(Point point)
+    {
+        if (IsDesktopOrSelfForeground()) return true;
+
+        var foreground = NativeMethods.GetForegroundWindow();
+        var foregroundClass = NativeMethods.ClassNameOf(foreground);
+        var isTaskbar = foregroundClass.Equals("Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) ||
+                        foregroundClass.Equals("Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase);
+        if (!isTaskbar) return false;
+
+        var hwnd = NativeMethods.WindowFromPoint(new NativeMethods.POINT(
+            (int)Math.Round(point.X), (int)Math.Round(point.Y)));
+        if (hwnd == IntPtr.Zero) return false;
+        if (hwnd == _hwnd || NativeMethods.IsDesktopWindow(hwnd)) return true;
+
+        var root = NativeMethods.GetAncestor(hwnd, 2);
+        return root == _hwnd || (root != IntPtr.Zero && NativeMethods.IsDesktopWindow(root));
     }
 
     /// <summary>全局键盘钩子：菜单打开时转发方向键/回车/Esc；菜单关闭时 Esc 可唤出菜单。</summary>

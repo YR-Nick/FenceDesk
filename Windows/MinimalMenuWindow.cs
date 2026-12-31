@@ -32,6 +32,8 @@ public sealed class MinimalMenuWindow : Window
     private const double AppItemHeight = 40;
     private const double TopArcThickness = 230;
     private const double AppSpacing = 42;
+    // 超出这个偏移量的行已经完全淡出/模糊，直接折叠不渲染，避免几十行同时套模糊特效拖慢弹出动画。
+    private const double MaxRenderedOffset = 4.6;
 
     private readonly MainWindow _host;
     private readonly List<FenceModel> _fences;
@@ -83,16 +85,21 @@ public sealed class MinimalMenuWindow : Window
         public required ScaleTransform Scale { get; init; }
         public required RotateTransform Rotate { get; init; }
         public double Offset { get; set; }
+        public double AppliedOffset { get; set; } = double.NaN;
+        public bool IsOnScreen { get; set; }
     }
 
     private sealed class AppVisual
     {
         public required Border Root { get; init; }
         public required TextBlock Name { get; init; }
+        public required TextBlock Shadow { get; init; }
         public required BlurEffect Blur { get; init; }
         public required ScaleTransform Scale { get; init; }
         public required RotateTransform Rotate { get; init; }
         public double Offset { get; set; }
+        public double AppliedOffset { get; set; } = double.NaN;
+        public bool IsOnScreen { get; set; }
     }
 
     public MinimalMenuWindow(MainWindow host, IReadOnlyList<FenceModel> fences, MenuEdge edge,
@@ -596,6 +603,21 @@ public sealed class MinimalMenuWindow : Window
             iconHost.Children.Add(fallback);
             iconHost.Children.Add(icon);
 
+            // 用一层极简的文字副本代替 DropShadowEffect：白字在壁纸上仍然清楚，
+            // 但省掉了每一行都要单独做一次离屏模糊阴影的开销。
+            var shadow = new TextBlock
+            {
+                Text = item.DisplayName,
+                Foreground = Brushes.Black,
+                Opacity = 0.55,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                Margin = new Thickness(8, 1, 0, 0),
+                IsHitTestVisible = false,
+            };
+
             var name = new TextBlock
             {
                 Text = item.DisplayName,
@@ -605,21 +627,16 @@ public sealed class MinimalMenuWindow : Window
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 Margin = new Thickness(7, 0, 0, 0),
-                Effect = new DropShadowEffect
-                {
-                    BlurRadius = 8,
-                    ShadowDepth = 1,
-                    Opacity = 0.9,
-                    Color = Colors.Black,
-                },
             };
 
             var grid = new Grid();
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             Grid.SetColumn(iconHost, 0);
+            Grid.SetColumn(shadow, 1);
             Grid.SetColumn(name, 1);
             grid.Children.Add(iconHost);
+            grid.Children.Add(shadow);
             grid.Children.Add(name);
 
             var blur = new BlurEffect { Radius = 0 };
@@ -651,6 +668,7 @@ public sealed class MinimalMenuWindow : Window
             {
                 Root = border,
                 Name = name,
+                Shadow = shadow,
                 Blur = blur,
                 Scale = scale,
                 Rotate = rotate,
@@ -803,7 +821,11 @@ public sealed class MinimalMenuWindow : Window
             {
                 v.Offset = target;
             }
-            ApplyCategoryPosition(v);
+            if (double.IsNaN(v.AppliedOffset) ||
+                Math.Abs(v.AppliedOffset - v.Offset) > 0.0001)
+            {
+                ApplyCategoryPosition(v);
+            }
         }
 
         for (var i = 0; i < _appVisuals.Count; i++)
@@ -819,7 +841,11 @@ public sealed class MinimalMenuWindow : Window
             {
                 v.Offset = target;
             }
-            ApplyAppPosition(v);
+            if (double.IsNaN(v.AppliedOffset) ||
+                Math.Abs(v.AppliedOffset - v.Offset) > 0.0001)
+            {
+                ApplyAppPosition(v);
+            }
         }
 
         _moving = moving;
@@ -909,6 +935,7 @@ public sealed class MinimalMenuWindow : Window
         for (var i = 0; i < _categoryVisuals.Count; i++)
         {
             var root = _categoryVisuals[i].Root;
+            if (root.Visibility != Visibility.Visible) continue;
             var left = Canvas.GetLeft(root);
             var top = Canvas.GetTop(root);
             if (pos.X >= left && pos.X <= left + CategoryItemWidth &&
@@ -925,6 +952,7 @@ public sealed class MinimalMenuWindow : Window
         for (var i = 0; i < _appVisuals.Count; i++)
         {
             var root = _appVisuals[i].Root;
+            if (root.Visibility != Visibility.Visible) continue;
             var left = Canvas.GetLeft(root);
             var top = Canvas.GetTop(root);
             if (pos.X >= left && pos.X <= left + AppItemWidth &&
@@ -943,8 +971,24 @@ public sealed class MinimalMenuWindow : Window
 
     private void ApplyCategoryPosition(CategoryVisual v)
     {
+        v.AppliedOffset = v.Offset;
         var off = v.Offset;
         var abs = Math.Abs(off);
+        if (abs > MaxRenderedOffset)
+        {
+            if (v.IsOnScreen || v.Root.Visibility != Visibility.Collapsed)
+            {
+                v.IsOnScreen = false;
+                v.Root.Visibility = Visibility.Collapsed;
+            }
+            return;
+        }
+        if (!v.IsOnScreen)
+        {
+            v.IsOnScreen = true;
+            v.Root.Visibility = Visibility.Visible;
+        }
+
         double x;
         double y;
         double angle;
@@ -981,8 +1025,24 @@ public sealed class MinimalMenuWindow : Window
 
     private void ApplyAppPosition(AppVisual v)
     {
+        v.AppliedOffset = v.Offset;
         var off = v.Offset;
         var abs = Math.Abs(off);
+        if (abs > MaxRenderedOffset)
+        {
+            if (v.IsOnScreen || v.Root.Visibility != Visibility.Collapsed)
+            {
+                v.IsOnScreen = false;
+                v.Root.Visibility = Visibility.Collapsed;
+            }
+            return;
+        }
+        if (!v.IsOnScreen)
+        {
+            v.IsOnScreen = true;
+            v.Root.Visibility = Visibility.Visible;
+        }
+
         double x;
         double y;
 
@@ -1005,7 +1065,9 @@ public sealed class MinimalMenuWindow : Window
         v.Rotate.Angle = (_edge == MenuEdge.Right ? -1 : 1) * off * 2.8;
         v.Root.Opacity = Math.Max(0.10, 1 - 0.24 * abs);
         v.Blur.Radius = Math.Min(3.8, abs * 0.72);
-        v.Name.FontWeight = abs < 0.45 ? FontWeights.SemiBold : FontWeights.Normal;
+        var weight = abs < 0.45 ? FontWeights.SemiBold : FontWeights.Normal;
+        v.Name.FontWeight = weight;
+        v.Shadow.FontWeight = weight;
     }
 
     private void OnPreviewMouseWheel(object sender, MouseWheelEventArgs e)
