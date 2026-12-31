@@ -30,6 +30,7 @@ public sealed class MinimalMenuWindow : Window
     private const double CategoryItemHeight = 42;
     private const double AppItemWidth = 212;
     private const double AppItemHeight = 40;
+    private const double AppPanelWidth = 224;
     private const double TopArcThickness = 230;
     private const double AppSpacing = 42;
     // 超出这个偏移量的行已经完全淡出/模糊，直接折叠不渲染，避免几十行同时套模糊特效拖慢弹出动画。
@@ -47,6 +48,8 @@ public sealed class MinimalMenuWindow : Window
     private readonly Grid _root;
     private readonly Canvas _categoryCanvas;
     private readonly Canvas _appCanvas;
+    private readonly Grid _appPanel;
+    private readonly double _appPanelHeight;
     private readonly ScaleTransform _rootScale = new(1, 1);
     private readonly TranslateTransform _rootTranslate = new();
     private readonly ScaleTransform _arcScale = new(1, 1);
@@ -67,7 +70,8 @@ public sealed class MinimalMenuWindow : Window
     private bool _moving = true;
     private bool _hoverLocked;
     private int _hoverLockKind;
-    private int _hoverCandidate = -1;
+    private int _hoverLockSlot = int.MinValue;
+    private int _hoverCandidateSlot = int.MinValue;
     private int _hoverCandidateKind;
     private DateTime _hoverSinceUtc;
     private double _lastHoverX = double.NaN;
@@ -226,6 +230,12 @@ public sealed class MinimalMenuWindow : Window
         _root.Children.Add(_appCanvas);
         Content = _root;
 
+        _appPanelHeight = Math.Min(450.0, Math.Max(180.0, Height - 100));
+        _appPanel = CreateAppPanel(_appPanelHeight);
+        Canvas.SetLeft(_appPanel, _horizontal ? _centerX - AppPanelWidth / 2 : 0);
+        Canvas.SetTop(_appPanel, _centerY - _appPanelHeight / 2);
+        _appCanvas.Children.Add(_appPanel);
+
         _tickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(15) };
         _tickTimer.Tick += (_, _) => Tick();
         _leaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
@@ -362,6 +372,58 @@ public sealed class MinimalMenuWindow : Window
             }
         }
         return Mouse.GetPosition(element);
+    }
+
+    /// <summary>
+    /// 二级应用列表的“隐藏围栏框”：淡色毛玻璃底板 + 细亮边 + 顶部高光。
+    /// 比主菜单弧形更低调，但足以把应用列表框成一个完整的围栏区域。
+    /// </summary>
+    private static Grid CreateAppPanel(double height)
+    {
+        var panel = new Grid
+        {
+            Width = AppPanelWidth,
+            Height = height,
+        };
+
+        var body = new Border
+        {
+            CornerRadius = new CornerRadius(18),
+            BorderThickness = new Thickness(1),
+            Background = new LinearGradientBrush(
+                new GradientStopCollection
+                {
+                    new(Color.FromArgb(0x32, 0x0D, 0x13, 0x1D), 0.0),
+                    new(Color.FromArgb(0x24, 0x0A, 0x0F, 0x17), 0.45),
+                    new(Color.FromArgb(0x16, 0x08, 0x0B, 0x12), 1.0),
+                }, new Point(0, 0), new Point(0, 1)),
+            BorderBrush = new LinearGradientBrush(
+                new GradientStopCollection
+                {
+                    new(Color.FromArgb(0x3C, 0xFF, 0xFF, 0xFF), 0.0),
+                    new(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF), 0.5),
+                    new(Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF), 1.0),
+                }, new Point(0, 0), new Point(0, 1)),
+        };
+
+        var highlight = new Border
+        {
+            Height = 50,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(1, 1, 1, 0),
+            CornerRadius = new CornerRadius(17, 17, 0, 0),
+            IsHitTestVisible = false,
+            Background = new LinearGradientBrush(
+                new GradientStopCollection
+                {
+                    new(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF), 0.0),
+                    new(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 1.0),
+                }, new Point(0, 0), new Point(0, 1)),
+        };
+
+        panel.Children.Add(body);
+        panel.Children.Add(highlight);
+        return panel;
     }
 
     /// <summary>用当前真实光标位置判断是否仍在菜单窗口内（不依赖 MouseEnter 是否已派发）。</summary>
@@ -568,7 +630,10 @@ public sealed class MinimalMenuWindow : Window
         _appVisuals.Clear();
         for (var i = _appCanvas.Children.Count - 1; i >= 0; i--)
         {
-            _appCanvas.Children.RemoveAt(i);
+            if (!ReferenceEquals(_appCanvas.Children[i], _appPanel))
+            {
+                _appCanvas.Children.RemoveAt(i);
+            }
         }
 
         if (_categoryIndex < 0 || _categoryIndex >= _fences.Count) return;
@@ -849,15 +914,26 @@ public sealed class MinimalMenuWindow : Window
         }
 
         _moving = moving;
+        if (moving)
+        {
+            // 转盘/弹出动画期间的指针位置不作为悬停候选；动画结束后必须重新移动鼠标才会触发。
+            _hoverCandidateSlot = int.MinValue;
+            _hoverCandidateKind = 0;
+        }
         // 定时器保持运行：空闲时也用它按真实光标位置做悬停检测；
         // Tick 只在收起动画结束/窗口关闭时停止。
-        if (!moving && !_dismissing) UpdateHover();
+        else if (!_dismissing)
+        {
+            UpdateHover();
+        }
     }
 
     /// <summary>
-    /// 悬停选择：光标停在某一行上约 80ms 才选中；选中后转盘把目标转到中间，
-    /// 此时指针下会换成别的行，必须等光标离开行区间（解锁）才能再次触发悬停选择。
-    /// 这样可以避免菜单自己旋转时反复选中指针下的新行，一路滚到顶部/底部。
+    /// 悬停/滑动选择：整个分类列和应用围栏框内都是判定区域，按光标所在“格位”选择该格对应的项，
+    /// 不再要求光标精确压在图标或文字上（没有项目的空槽不响应）。
+    /// 光标在同一格停留约 80ms 才选中；
+    /// 选中后转盘转动，但指针仍处于同一格，锁定到指针移到另一格/另一列，
+    /// 避免转盘自己转动时连续选中、一路滚到顶部或底部。
     /// </summary>
     private void UpdateHover()
     {
@@ -872,37 +948,96 @@ public sealed class MinimalMenuWindow : Window
             _lastHoverY = pos.Y;
         }
 
-        // 分类画布和应用画布在窗口里各自占一列，命中检测必须用各自画布的局部坐标。
-        var categoryRow = HitTestCategoryRow(GetCursorIn(_categoryCanvas));
-        var appRow = HitTestAppRow(GetCursorIn(_appCanvas));
-        var kind = categoryRow >= 0 ? 1 : appRow >= 0 ? 2 : 0;
-        var row = categoryRow >= 0 ? categoryRow : appRow;
+        var kind = 0;
+        var slot = 0;
+        var target = -1;
+        if (_horizontal)
+        {
+            // 顶部横向布局当前已停用，保留同样的大区域判定以便日后启用。
+            if (pos.Y <= TopArcThickness && _fences.Count > 0)
+            {
+                slot = (int)Math.Round((pos.X - _centerX) / Math.Max(1.0, _catSpacing));
+                var row = _categoryIndex + slot;
+                if (row >= 0 && row < _fences.Count)
+                {
+                    kind = 1;
+                    target = row;
+                }
+            }
+            else if (pos.Y > TopArcThickness && _categoryIndex >= 0 && _categoryIndex < _fences.Count &&
+                     _fences[_categoryIndex].Items.Count > 0)
+            {
+                var itemCount = _fences[_categoryIndex].Items.Count;
+                slot = (int)Math.Round((pos.Y - _centerY) / AppSpacing);
+                var row = _itemIndex + slot;
+                if (row >= 0 && row < itemCount)
+                {
+                    kind = 2;
+                    target = row;
+                }
+            }
+        }
+        else
+        {
+            // 分类整列和应用围栏框内都是大判定区；按格位找最近的真实项，空槽不响应。
+            var categoryPos = GetCursorIn(_categoryCanvas);
+            var appPos = GetCursorIn(_appCanvas);
+            if (categoryPos.X >= 0 && categoryPos.X <= SideArcWidth &&
+                categoryPos.Y >= 0 && categoryPos.Y <= Height && _fences.Count > 0)
+            {
+                slot = (int)Math.Round((categoryPos.Y - _centerY) / Math.Max(1.0, _catSpacing));
+                var row = _categoryIndex + slot;
+                if (row >= 0 && row < _fences.Count)
+                {
+                    kind = 1;
+                    target = row;
+                }
+            }
+            else if (appPos.X >= 0 && appPos.X <= SideListWidth &&
+                     appPos.Y >= _centerY - _appPanelHeight / 2 &&
+                     appPos.Y <= _centerY + _appPanelHeight / 2 &&
+                     _categoryIndex >= 0 && _categoryIndex < _fences.Count &&
+                     _fences[_categoryIndex].Items.Count > 0)
+            {
+                var itemCount = _fences[_categoryIndex].Items.Count;
+                slot = (int)Math.Round((appPos.Y - _centerY) / AppSpacing);
+                var row = _itemIndex + slot;
+                if (row >= 0 && row < itemCount)
+                {
+                    kind = 2;
+                    target = row;
+                }
+            }
+        }
 
         if (_hoverLocked)
         {
-            if ((_hoverLockKind == 1 && categoryRow >= 0) ||
-                (_hoverLockKind == 2 && appRow >= 0))
+            // 以“列 + 格位”作为锁的键：转盘旋转不会改变光标所在的格位，
+            // 因此只有真正移动到另一格或另一列才解锁。
+            if (kind != 0 && kind == _hoverLockKind && slot == _hoverLockSlot)
             {
                 return;
             }
             _hoverLocked = false;
             _hoverLockKind = 0;
-            _hoverCandidate = -1;
+            _hoverLockSlot = int.MinValue;
+            _hoverCandidateSlot = int.MinValue;
+            _hoverCandidateKind = 0;
         }
 
-        if (kind == 0)
+        if (kind == 0 || target < 0)
         {
-            _hoverCandidate = -1;
+            _hoverCandidateSlot = int.MinValue;
             _hoverCandidateKind = 0;
             return;
         }
 
         // 光标没有实际移动、只是转盘转到指针下时，不抢选择。
-        if (!moved && _hoverCandidate < 0) return;
+        if (!moved && _hoverCandidateSlot == int.MinValue) return;
 
-        if (_hoverCandidate != row || _hoverCandidateKind != kind)
+        if (_hoverCandidateSlot != slot || _hoverCandidateKind != kind)
         {
-            _hoverCandidate = row;
+            _hoverCandidateSlot = slot;
             _hoverCandidateKind = kind;
             _hoverSinceUtc = now;
             return;
@@ -912,6 +1047,7 @@ public sealed class MinimalMenuWindow : Window
 
         _hoverLocked = true;
         _hoverLockKind = kind;
+        _hoverLockSlot = slot;
         _keyboardMode = false;
         _mouseOver = true;
         _leaveTimer.Stop();
@@ -919,49 +1055,15 @@ public sealed class MinimalMenuWindow : Window
         if (kind == 1)
         {
             _inSubmenu = false;
-            if (categoryRow != _categoryIndex) SelectCategory(categoryRow);
+            if (target != _categoryIndex) SelectCategory(target);
         }
-        else if (appRow != _itemIndex)
+        else if (target != _itemIndex)
         {
             _inSubmenu = true;
-            _itemIndex = appRow;
+            _itemIndex = target;
             _moving = true;
             EnsureAnimating();
         }
-    }
-
-    private int HitTestCategoryRow(Point pos)
-    {
-        for (var i = 0; i < _categoryVisuals.Count; i++)
-        {
-            var root = _categoryVisuals[i].Root;
-            if (root.Visibility != Visibility.Visible) continue;
-            var left = Canvas.GetLeft(root);
-            var top = Canvas.GetTop(root);
-            if (pos.X >= left && pos.X <= left + CategoryItemWidth &&
-                pos.Y >= top + 5 && pos.Y <= top + CategoryItemHeight - 5)
-            {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private int HitTestAppRow(Point pos)
-    {
-        for (var i = 0; i < _appVisuals.Count; i++)
-        {
-            var root = _appVisuals[i].Root;
-            if (root.Visibility != Visibility.Visible) continue;
-            var left = Canvas.GetLeft(root);
-            var top = Canvas.GetTop(root);
-            if (pos.X >= left && pos.X <= left + AppItemWidth &&
-                pos.Y >= top + 7 && pos.Y <= top + AppItemHeight - 7)
-            {
-                return i;
-            }
-        }
-        return -1;
     }
 
     private void ApplyCategoryPositions()
