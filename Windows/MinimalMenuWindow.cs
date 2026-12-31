@@ -870,8 +870,8 @@ public sealed class MinimalMenuWindow : Window
 
     /// <summary>
     /// 悬停/滑动选择：整个分类列和应用列表的大矩形判定区（沿用原围栏框范围）都是判定区域，
-    /// 按光标所在“格位”选择该格对应的项，
-    /// 不再要求光标精确压在图标或文字上（没有项目的空槽不响应）。
+    /// 按光标所在“格位”选择该格对应的项，不再要求光标精确压在图标或文字上；
+    /// 应用列表整块区域统一按循环轮盘映射，短名称旁边的空白、列表空槽也能滚动。
     /// 光标在同一格停留约 80ms 才选中；
     /// 选中后转盘转动，但指针仍处于同一格，锁定到指针移到另一格/另一列，
     /// 避免转盘自己转动时连续选中、一路滚到顶部或底部。
@@ -910,17 +910,13 @@ public sealed class MinimalMenuWindow : Window
             {
                 var itemCount = _fences[_categoryIndex].Items.Count;
                 slot = (int)Math.Round((pos.Y - _centerY) / AppSpacing);
-                var row = _itemIndex + slot;
-                if (row >= 0 && row < itemCount)
-                {
-                    kind = 2;
-                    target = row;
-                }
+                kind = 2;
+                target = WrapIndex(_itemIndex + slot, itemCount);
             }
         }
         else
         {
-            // 分类整列和应用列表大矩形区域都是判定区；按格位找最近的真实项，空槽不响应。
+            // 分类整列和应用列表大矩形区域都是判定区；应用区整块统一按循环轮盘映射。
             var categoryPos = GetCursorIn(_categoryCanvas);
             var appPos = GetCursorIn(_appCanvas);
             if (categoryPos.X >= 0 && categoryPos.X <= SideArcWidth &&
@@ -942,12 +938,9 @@ public sealed class MinimalMenuWindow : Window
             {
                 var itemCount = _fences[_categoryIndex].Items.Count;
                 slot = (int)Math.Round((appPos.Y - _centerY) / AppSpacing);
-                var row = _itemIndex + slot;
-                if (row >= 0 && row < itemCount)
-                {
-                    kind = 2;
-                    target = row;
-                }
+                // 二级列表整块区域统一按循环轮盘映射：短名称旁边、列表空槽等空白处也能滚动。
+                kind = 2;
+                target = WrapIndex(_itemIndex + slot, itemCount);
             }
         }
 
@@ -1006,6 +999,9 @@ public sealed class MinimalMenuWindow : Window
             EnsureAnimating();
         }
     }
+
+    private static int WrapIndex(int value, int count)
+        => count <= 0 ? 0 : ((value % count) + count) % count;
 
     private void ApplyCategoryPositions()
     {
@@ -1116,7 +1112,27 @@ public sealed class MinimalMenuWindow : Window
     private void OnPreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
         if (_dismissing || _closing) return;
-        var pos = e.GetPosition(_root);
+        ScrollWheelAt(e.GetPosition(_root), e.Delta);
+        e.Handled = true;
+    }
+
+    /// <summary>供全局鼠标钩子转发滚轮（菜单未取得前台焦点时，WPF 收不到滚轮事件）。</summary>
+    public void HandleGlobalWheel(Point screenPoint, int delta)
+    {
+        if (_closing) return;
+        try
+        {
+            ScrollWheelAt(_root.PointFromScreen(screenPoint), delta);
+        }
+        catch
+        {
+            // 窗口布局尚未完成时忽略
+        }
+    }
+
+    private void ScrollWheelAt(Point pos, int delta)
+    {
+        if (_dismissing || _closing || delta == 0) return;
         bool overApps;
         if (_horizontal)
         {
@@ -1131,14 +1147,12 @@ public sealed class MinimalMenuWindow : Window
             _fences[_categoryIndex].Items.Count > 0)
         {
             _inSubmenu = true;
-            MoveItem(e.Delta > 0 ? -1 : 1);
+            MoveItem(delta > 0 ? -1 : 1);
         }
         else
         {
-            MoveCategory(e.Delta > 0 ? -1 : 1);
+            MoveCategory(delta > 0 ? -1 : 1);
         }
-
-        e.Handled = true;
     }
 
     public bool HandleGlobalKey(int vkCode)

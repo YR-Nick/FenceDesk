@@ -19,6 +19,8 @@ public sealed class MouseHook : IDisposable
     public event Action<Point>? LeftButtonDown;
     public event Action? ShowDesktopClicked;
     public event Action<Point>? MouseMoved;
+    /// <summary>滚轮事件；返回 true 表示已由菜单消费，不再传给下层窗口。</summary>
+    public Func<Point, int, bool>? TryHandleWheel { get; set; }
 
     public MouseHook()
     {
@@ -43,6 +45,15 @@ public sealed class MouseHook : IDisposable
             {
                 var moveData = Marshal.PtrToStructure<NativeMethods.MSLLHOOKSTRUCT>(lParam);
                 MouseMoved?.Invoke(new Point(moveData.pt.X, moveData.pt.Y));
+            }
+            else if (nCode >= 0 && wParam == new IntPtr(NativeMethods.WM_MOUSEWHEEL))
+            {
+                var wheelData = Marshal.PtrToStructure<NativeMethods.MSLLHOOKSTRUCT>(lParam);
+                var delta = (short)((wheelData.mouseData >> 16) & 0xFFFF);
+                if (TryHandleWheel?.Invoke(new Point(wheelData.pt.X, wheelData.pt.Y), delta) == true)
+                {
+                    return new IntPtr(1);
+                }
             }
             else if (nCode >= 0 && wParam == new IntPtr(NativeMethods.WM_LBUTTONDOWN))
             {

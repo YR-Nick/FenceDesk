@@ -331,6 +331,7 @@ public partial class MainWindow : Window
 
             _mouseHook = new MouseHook();
             _mouseHook.MouseMoved += point => HandleMinimalEdgeMouseMove(point);
+            _mouseHook.TryHandleWheel = TryHandleMinimalMenuWheel;
             _mouseHook.PossibleDesktopDoubleClick += screenPoint =>
                 Dispatcher.BeginInvoke(new Action(() => HandleDesktopDoubleClick(screenPoint)));
             _mouseHook.ShowDesktopClicked += () =>
@@ -1332,6 +1333,49 @@ public partial class MainWindow : Window
 
         var root = NativeMethods.GetAncestor(hwnd, 2);
         return root == _hwnd || (root != IntPtr.Zero && NativeMethods.IsDesktopWindow(root));
+    }
+
+    /// <summary>
+    /// 菜单可见时由全局鼠标钩子接管滚轮：菜单窗口不一定是前台窗口（焦点可能仍在桌面），
+    /// 靠 WPF 的鼠标滚轮路由会在空白处失灵。这里只在光标确实位于菜单窗口内时消费滚轮。
+    /// </summary>
+    private bool TryHandleMinimalMenuWheel(Point point, int delta)
+    {
+        var menu = _minimalMenu;
+        if (menu is null || delta == 0) return false;
+        if (Dispatcher.CheckAccess()) return HandleMinimalMenuWheelOnUi(menu, point, delta);
+        try
+        {
+            return (bool)Dispatcher.Invoke(new Func<bool>(() =>
+                HandleMinimalMenuWheelOnUi(menu, point, delta)));
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private bool HandleMinimalMenuWheelOnUi(MinimalMenuWindow menu, Point point, int delta)
+    {
+        if (!ReferenceEquals(_minimalMenu, menu) || !menu.IsVisible) return false;
+        try
+        {
+            var handle = new WindowInteropHelper(menu).Handle;
+            if (handle == IntPtr.Zero) return false;
+            if (!NativeMethods.GetWindowRect(handle, out var rect)) return false;
+            if (point.X < rect.Left || point.X > rect.Right ||
+                point.Y < rect.Top || point.Y > rect.Bottom)
+            {
+                return false;
+            }
+
+            menu.HandleGlobalWheel(point, delta);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     /// <summary>全局键盘钩子：菜单打开时转发方向键/回车/Esc；菜单关闭时 Esc 可唤出菜单。</summary>
