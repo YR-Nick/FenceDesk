@@ -337,11 +337,13 @@ public partial class MainWindow : Window
                 Dispatcher.BeginInvoke(new Action(HandleShowDesktopClicked));
             _mouseHook.LeftButtonDown += point =>
             {
-                CloseMinimalMenuIfOutside(point);
-                if (!_desktopAttached) return;
                 try
                 {
-                    Dispatcher.Invoke(new Action(() => PrepareMouseClick(point)), DispatcherPriority.Send);
+                    Dispatcher.Invoke(new Action(() =>
+                    {
+                        CloseMinimalMenuIfOutside(point);
+                        if (_desktopAttached) PrepareMouseClick(point);
+                    }), DispatcherPriority.Send);
                 }
                 catch
                 {
@@ -1238,9 +1240,14 @@ public partial class MainWindow : Window
     }
     private void CloseMinimalMenu()
     {
-        if (_minimalMenu is null) return;
-        try { _minimalMenu.Close(); } catch { }
-        _minimalMenu = null;
+        var menu = _minimalMenu;
+        if (menu is null) return;
+        try { menu.Dismiss(); }
+        catch
+        {
+            try { menu.Close(); } catch { }
+            if (ReferenceEquals(_minimalMenu, menu)) _minimalMenu = null;
+        }
     }
 
     private void OpenMinimalMenu(MinimalMenuWindow.MenuEdge edge, bool keyboardMode,
@@ -1266,18 +1273,23 @@ public partial class MainWindow : Window
         };
         _minimalMenu = menu;
         menu.Show();
+        LogService.Info($"简约菜单：已打开（{edge}，{(keyboardMode ? "键盘" : "鼠标")}）");
     }
 
     private void HandleMinimalEdgeMouseMove(Point point)
     {
         if (!_minimalMode || _isClosing || !_initialized) return;
+        // 鼠标钩子回调运行在钩子线程，切回 UI 线程后再读取菜单窗口状态。
+        Dispatcher.BeginInvoke(new Action(() => HandleMinimalEdgeOnUi(point)));
+    }
+
+    private void HandleMinimalEdgeOnUi(Point point)
+    {
+        if (!_minimalMode || _isClosing || !_initialized) return;
         if (_minimalMenu is { IsVisible: true }) return;
 
         var now = DateTime.UtcNow;
-        if ((now - _lastMinimalMenuClosedUtc).TotalMilliseconds < 450) return;
-
-        var foreground = NativeMethods.GetForegroundWindow();
-        if (foreground != _hwnd && !NativeMethods.IsDesktopWindow(foreground)) return;
+        if ((now - _lastMinimalMenuClosedUtc).TotalMilliseconds < 180) return;
 
         var screenWidth = SystemParameters.PrimaryScreenWidth;
         MinimalMenuWindow.MenuEdge? edge = null;
@@ -1285,11 +1297,10 @@ public partial class MainWindow : Window
         else if (point.X <= 3) edge = MinimalMenuWindow.MenuEdge.Left;
         else if (point.X >= screenWidth - 4) edge = MinimalMenuWindow.MenuEdge.Right;
         if (edge is null) return;
-        if ((now - _lastMinimalEdgeOpenUtc).TotalMilliseconds < 500) return;
 
         _lastMinimalEdgeOpenUtc = now;
-        Dispatcher.BeginInvoke(new Action(() =>
-            OpenMinimalMenu(edge.Value, keyboardMode: false, point.X, point.Y)));
+        LogService.Info($"简约菜单：{edge} 边缘触发 ({point.X:0},{point.Y:0})");
+        OpenMinimalMenu(edge.Value, keyboardMode: false, point.X, point.Y);
     }
 
     /// <summary>全局键盘钩子：菜单打开时转发方向键/回车/Esc；菜单关闭时 Esc 可唤出菜单。</summary>
@@ -1320,7 +1331,7 @@ public partial class MainWindow : Window
 
             Dispatcher.BeginInvoke(new Action(() =>
             {
-                if (ReferenceEquals(_minimalMenu, menu)) menu.Close();
+                if (ReferenceEquals(_minimalMenu, menu)) menu.Dismiss();
             }));
         }
         catch

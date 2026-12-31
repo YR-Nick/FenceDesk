@@ -13,32 +13,34 @@ using FenceDesk.Services;
 namespace FenceDesk.Windows;
 
 /// <summary>
-/// 简约模式的贴边菜单：
-/// - 一级分类沿白色透明毛玻璃弧形方向排列，选中的分类始终转到弧线中间；
-/// - 二级应用列表没有底板，选中的应用最清楚，越远越淡越模糊，移动时像转轮一样旋转；
-/// - 支持鼠标悬停/点击以及全局键盘导航（上下左右、回车、Esc）。
+/// 简约模式的贴边菜单（Atrium 风格）：
+/// - 左右边缘：竖向弧形毛玻璃菜单，高度等于工作区（屏幕高度减任务栏）；
+/// - 上边缘：横向弧形毛玻璃菜单，贴着屏幕上方；
+/// - 分类沿弧线旋转，选中的分类始终在中间；应用列表无背景、选中项清晰，其余渐淡渐模糊；
+/// - 支持鼠标移动/悬停、滚轮、全局键盘导航、弹出和收入动画。
 /// </summary>
 public sealed class MinimalMenuWindow : Window
 {
     public enum MenuEdge { Left, Right, Top }
 
-    private const double ArcWidth = 300;
-    private const double ListWidth = 330;
-    private const double WindowWidth = ArcWidth + ListWidth;
-    private const double CategoryItemWidth = 210;
-    private const double CategoryItemHeight = 48;
-    private const double AppItemWidth = 300;
-    private const double AppItemHeight = 46;
+    private const double SideArcWidth = 196;
+    private const double SideListWidth = 236;
+    private const double SideWindowWidth = SideArcWidth + SideListWidth;
+    private const double CategoryItemWidth = 160;
+    private const double CategoryItemHeight = 42;
+    private const double AppItemWidth = 212;
+    private const double AppItemHeight = 40;
+    private const double TopArcThickness = 230;
+    private const double AppSpacing = 42;
 
     private readonly MainWindow _host;
     private readonly List<FenceModel> _fences;
     private readonly MenuEdge _edge;
-    private readonly double _anchorX;
-    private readonly double _anchorY;
-    private readonly double _arcHeight;
+    private readonly bool _horizontal;
+    private readonly double _centerX;
     private readonly double _centerY;
     private readonly double _catSpacing;
-    private const double AppSpacing = 48;
+    private readonly double _catCenterY;
 
     private readonly Grid _root;
     private readonly Canvas _categoryCanvas;
@@ -59,8 +61,18 @@ public sealed class MinimalMenuWindow : Window
     private bool _mouseOver;
     private bool _keyboardMode;
     private bool _closing;
+    private bool _dismissing;
+    private bool _moving = true;
+    private bool _hoverLocked;
+    private int _hoverLockKind;
+    private int _hoverCandidate = -1;
+    private int _hoverCandidateKind;
+    private DateTime _hoverSinceUtc;
+    private double _lastHoverX = double.NaN;
+    private double _lastHoverY = double.NaN;
     private double _popProgress;
     private double _appProgress;
+    private FenceItemModel? _pendingLaunch;
     private readonly DateTime _openedUtc = DateTime.UtcNow;
 
     private sealed class CategoryVisual
@@ -89,8 +101,7 @@ public sealed class MinimalMenuWindow : Window
         _host = host;
         _fences = fences.Where(f => !f.IsHidden && !f.IsPortal && f.Items.Count > 0).ToList();
         _edge = edge;
-        _anchorX = anchorX;
-        _anchorY = anchorY;
+        _horizontal = edge == MenuEdge.Top;
         _keyboardMode = keyboardMode;
 
         WindowStyle = WindowStyle.None;
@@ -107,20 +118,33 @@ public sealed class MinimalMenuWindow : Window
         Title = "FenceDesk 简约模式";
 
         var workArea = SystemParameters.WorkArea;
-        _arcHeight = Math.Min(workArea.Height - 30,
-            Math.Max(520, (_fences.Count - 1) * 136 + 150));
-        _centerY = _arcHeight / 2;
-        _catSpacing = _fences.Count <= 1
-            ? 70
-            : Math.Min(68, (_arcHeight - 150) / (2.0 * (_fences.Count - 1)));
-
-        Width = WindowWidth;
-        Height = _arcHeight;
+        if (_horizontal)
+        {
+            Width = Math.Max(600, workArea.Width);
+            Height = workArea.Height;
+            _centerX = Width / 2;
+            _centerY = Height / 2;
+            _catCenterY = 98;
+            _catSpacing = _fences.Count <= 1
+                ? 120
+                : Math.Min(120, (Width - 240) / (2.0 * (_fences.Count - 1)));
+        }
+        else
+        {
+            Width = SideWindowWidth;
+            Height = workArea.Height;
+            _centerX = SideArcWidth / 2;
+            _centerY = Height / 2;
+            _catCenterY = _centerY;
+            _catSpacing = _fences.Count <= 1
+                ? 70
+                : Math.Min(68, (Height - 150) / (2.0 * (_fences.Count - 1)));
+        }
 
         _root = new Grid
         {
-            Width = WindowWidth,
-            Height = _arcHeight,
+            Width = Width,
+            Height = Height,
             Background = Brushes.Transparent,
         };
         _root.RenderTransformOrigin = edge switch
@@ -129,44 +153,66 @@ public sealed class MinimalMenuWindow : Window
             MenuEdge.Right => new Point(1, 0.5),
             _ => new Point(0.5, 0),
         };
-        _root.RenderTransform = new TransformGroup
-        {
-            Children = { _rootScale, _rootTranslate },
-        };
+        _root.RenderTransform = new TransformGroup { Children = { _rootScale, _rootTranslate } };
 
-        _categoryCanvas = new Canvas
+        if (_horizontal)
         {
-            Width = ArcWidth,
-            Height = _arcHeight,
-            Background = Brushes.Transparent,
-            ClipToBounds = false,
-            RenderTransformOrigin = new Point(0.5, 0.5),
-            RenderTransform = _arcScale,
-        };
-        _appCanvas = new Canvas
-        {
-            Width = ListWidth,
-            Height = _arcHeight,
-            Background = Brushes.Transparent,
-            ClipToBounds = false,
-            RenderTransform = _appTranslate,
-        };
-
-        var arcColumn = new ColumnDefinition { Width = new GridLength(ArcWidth) };
-        var listColumn = new ColumnDefinition { Width = new GridLength(ListWidth) };
-        if (edge == MenuEdge.Right)
-        {
-            _root.ColumnDefinitions.Add(listColumn);
-            _root.ColumnDefinitions.Add(arcColumn);
+            _categoryCanvas = new Canvas
+            {
+                Width = Width,
+                Height = Height,
+                Background = Brushes.Transparent,
+                ClipToBounds = false,
+                RenderTransformOrigin = new Point(0.5, 0),
+                RenderTransform = _arcScale,
+            };
+            _appCanvas = new Canvas
+            {
+                Width = Width,
+                Height = Height,
+                Background = Brushes.Transparent,
+                ClipToBounds = false,
+                RenderTransform = _appTranslate,
+            };
+            _root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Width) });
+            Grid.SetColumn(_categoryCanvas, 0);
             Grid.SetColumn(_appCanvas, 0);
-            Grid.SetColumn(_categoryCanvas, 1);
         }
         else
         {
-            _root.ColumnDefinitions.Add(arcColumn);
-            _root.ColumnDefinitions.Add(listColumn);
-            Grid.SetColumn(_categoryCanvas, 0);
-            Grid.SetColumn(_appCanvas, 1);
+            _categoryCanvas = new Canvas
+            {
+                Width = SideArcWidth,
+                Height = Height,
+                Background = Brushes.Transparent,
+                ClipToBounds = false,
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = _arcScale,
+            };
+            _appCanvas = new Canvas
+            {
+                Width = SideListWidth,
+                Height = Height,
+                Background = Brushes.Transparent,
+                ClipToBounds = false,
+                RenderTransform = _appTranslate,
+            };
+            var arcColumn = new ColumnDefinition { Width = new GridLength(SideArcWidth) };
+            var listColumn = new ColumnDefinition { Width = new GridLength(SideListWidth) };
+            if (edge == MenuEdge.Right)
+            {
+                _root.ColumnDefinitions.Add(listColumn);
+                _root.ColumnDefinitions.Add(arcColumn);
+                Grid.SetColumn(_appCanvas, 0);
+                Grid.SetColumn(_categoryCanvas, 1);
+            }
+            else
+            {
+                _root.ColumnDefinitions.Add(arcColumn);
+                _root.ColumnDefinitions.Add(listColumn);
+                Grid.SetColumn(_categoryCanvas, 0);
+                Grid.SetColumn(_appCanvas, 1);
+            }
         }
 
         _root.Children.Add(_categoryCanvas);
@@ -175,11 +221,19 @@ public sealed class MinimalMenuWindow : Window
 
         _tickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(15) };
         _tickTimer.Tick += (_, _) => Tick();
-        _leaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
+        _leaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
         _leaveTimer.Tick += (_, _) =>
         {
             _leaveTimer.Stop();
-            if (!_mouseOver && !_keyboardMode) Close();
+            if (_keyboardMode) return;
+            // 菜单在光标下方直接弹出时，WPF 不一定立刻派发 MouseEnter；
+            // 以真实光标位置为准，避免弹出后立刻被误判为“移出菜单”而收起。
+            if (IsCursorOverMenu())
+            {
+                _mouseOver = true;
+                return;
+            }
+            Dismiss();
         };
 
         BuildArcShape();
@@ -209,13 +263,17 @@ public sealed class MinimalMenuWindow : Window
 
             if (!_keyboardMode)
             {
-                _mouseOver = IsMouseOver;
+                _mouseOver = IsMouseOver || IsCursorOverMenu();
                 if (!_mouseOver) _leaveTimer.Start();
             }
 
+            var pointer = GetCursorIn(_root);
+            _lastHoverX = pointer.X;
+            _lastHoverY = pointer.Y;
             _lastTick = DateTime.UtcNow;
             _popProgress = 0;
             _appProgress = 0;
+            _moving = true;
             _tickTimer.Start();
         };
 
@@ -229,6 +287,21 @@ public sealed class MinimalMenuWindow : Window
             _mouseOver = false;
             if (!_keyboardMode) _leaveTimer.Start();
         };
+        _root.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            if (_dismissing) return;
+            // 窗口为了贴边和布局可能比可见菜单更大（上边缘菜单尤其如此），
+            // 点在透明空白处也应该像“点了菜单外面”一样收起，而不是被透明窗口吞掉。
+            if (IsMenuRowSource(e.OriginalSource as DependencyObject)) return;
+            e.Handled = true;
+            Dismiss();
+        };
+        PreviewMouseWheel += OnPreviewMouseWheel;
+        PreviewKeyDown += (_, e) =>
+        {
+            _keyboardMode = true;
+            if (HandleNavigationKey(e.Key)) e.Handled = true;
+        };
 
         Closing += (_, _) =>
         {
@@ -238,48 +311,106 @@ public sealed class MinimalMenuWindow : Window
         };
         Deactivated += (_, _) =>
         {
-            if (!_closing) Close();
-        };
-        PreviewKeyDown += (_, e) =>
-        {
-            _keyboardMode = true;
-            if (HandleNavigationKey(e.Key)) e.Handled = true;
+            // 刚 Show 时前台切换可能产生一次抖动，不因此把刚弹出的菜单收掉。
+            if (!_closing && !_dismissing &&
+                (DateTime.UtcNow - _openedUtc).TotalMilliseconds > 320)
+            {
+                Dismiss();
+            }
         };
 
         var screenW = SystemParameters.PrimaryScreenWidth;
         switch (edge)
         {
             case MenuEdge.Left:
-                Left = 0;
-                Top = Clamp(anchorY - Height / 2, workArea.Top, Math.Max(workArea.Top, workArea.Bottom - Height));
+                Left = workArea.Left;
+                Top = workArea.Top;
                 break;
             case MenuEdge.Right:
-                Left = screenW - Width;
-                Top = Clamp(anchorY - Height / 2, workArea.Top, Math.Max(workArea.Top, workArea.Bottom - Height));
+                Left = workArea.Left + workArea.Width - Width;
+                Top = workArea.Top;
                 break;
             default:
-                Top = 0;
-                Left = Clamp(anchorX - 160, 0, Math.Max(0, screenW - Width));
+                Left = workArea.Left;
+                Top = workArea.Top;
                 break;
         }
     }
 
-    private static double Clamp(double value, double min, double max)
-        => max < min ? min : Math.Min(max, Math.Max(min, value));
+    /// <summary>
+    /// 读取真实光标在指定元素内的坐标。不用 Mouse.GetPosition：新窗口尚未收到
+    /// WPF 鼠标消息时它可能返回过期位置（右侧贴边时曾因此被误判为鼠标移出）。
+    /// </summary>
+    private static Point GetCursorIn(FrameworkElement element)
+    {
+        if (NativeMethods.GetCursorPos(out var pt))
+        {
+            try
+            {
+                return element.PointFromScreen(new Point(pt.X, pt.Y));
+            }
+            catch
+            {
+                // 窗口布局完成前退回到 WPF 的位置。
+            }
+        }
+        return Mouse.GetPosition(element);
+    }
+
+    /// <summary>用当前真实光标位置判断是否仍在菜单窗口内（不依赖 MouseEnter 是否已派发）。</summary>
+    private bool IsCursorOverMenu()
+    {
+        try
+        {
+            var pos = GetCursorIn(this);
+            // 贴边菜单的窗口边缘正好压在屏幕边缘上，右边/下边的光标坐标可能
+            // 恰好等于窗口边界（甚至因取整多出 1px），留 3px 容差避免刚弹出就被判“移出”。
+            const double margin = 3;
+            return pos.X >= -margin && pos.Y >= -margin &&
+                   pos.X <= ActualWidth + margin && pos.Y <= ActualHeight + margin;
+        }
+        catch
+        {
+            return _mouseOver;
+        }
+    }
+
+    private bool IsMenuRowSource(DependencyObject? source)
+    {
+        while (source is not null && !ReferenceEquals(source, _root))
+        {
+            if (source is FrameworkElement { Tag: "menu-row" }) return true;
+            try
+            {
+                source = source is Visual
+                    ? VisualTreeHelper.GetParent(source)
+                    : LogicalTreeHelper.GetParent(source);
+            }
+            catch
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private void BuildArcShape()
     {
-        var geometry = BuildArcGeometry(ArcWidth, _arcHeight, _edge);
+        var w = _horizontal ? Width : SideArcWidth;
+        var h = _horizontal ? TopArcThickness : Height;
+        var geometry = BuildArcGeometry(w, h, _edge);
+        var horizontal = _horizontal;
+
         var fill = new LinearGradientBrush
         {
-            StartPoint = new Point(0, 0),
-            EndPoint = new Point(0, 1),
+            StartPoint = horizontal ? new Point(0, 0) : new Point(0, 0),
+            EndPoint = horizontal ? new Point(1, 0) : new Point(0, 1),
             GradientStops =
             {
                 new GradientStop(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 0.00),
                 new GradientStop(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF), 0.16),
                 new GradientStop(Color.FromArgb(0x86, 0xFF, 0xFF, 0xFF), 0.42),
-                new GradientStop(Color.FromArgb(0x98, 0xFF, 0xFF, 0xFF), 0.50),
+                new GradientStop(Color.FromArgb(0x9A, 0xFF, 0xFF, 0xFF), 0.50),
                 new GradientStop(Color.FromArgb(0x86, 0xFF, 0xFF, 0xFF), 0.58),
                 new GradientStop(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF), 0.84),
                 new GradientStop(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 1.00),
@@ -289,13 +420,13 @@ public sealed class MinimalMenuWindow : Window
 
         var stroke = new LinearGradientBrush
         {
-            StartPoint = new Point(0, 0),
-            EndPoint = new Point(0, 1),
+            StartPoint = horizontal ? new Point(0, 0) : new Point(0, 0),
+            EndPoint = horizontal ? new Point(1, 0) : new Point(0, 1),
             GradientStops =
             {
                 new GradientStop(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 0.00),
                 new GradientStop(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF), 0.16),
-                new GradientStop(Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF), 0.50),
+                new GradientStop(Color.FromArgb(0xF0, 0xFF, 0xFF, 0xFF), 0.50),
                 new GradientStop(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF), 0.84),
                 new GradientStop(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 1.00),
             },
@@ -317,22 +448,37 @@ public sealed class MinimalMenuWindow : Window
 
     private static Geometry BuildArcGeometry(double width, double height, MenuEdge edge)
     {
+        if (edge == MenuEdge.Top)
+        {
+            var geometry = new StreamGeometry();
+            using (var ctx = geometry.Open())
+            {
+                ctx.BeginFigure(new Point(width * 0.02, 0), true, true);
+                ctx.BezierTo(new Point(width * 0.30, height * 0.70), new Point(width * 0.42, height),
+                    new Point(width * 0.50, height), true, false);
+                ctx.BezierTo(new Point(width * 0.58, height), new Point(width * 0.70, height * 0.70),
+                    new Point(width * 0.98, 0), true, false);
+                ctx.LineTo(new Point(width * 0.02, 0), true, false);
+            }
+            geometry.Freeze();
+            return geometry;
+        }
+
         var mirror = edge == MenuEdge.Right;
         Point P(double x, double y) => new(mirror ? width - x : x, y);
 
-        var geometry = new StreamGeometry();
-        using (var ctx = geometry.Open())
+        var vertical = new StreamGeometry();
+        using (var vctx = vertical.Open())
         {
-            ctx.BeginFigure(P(0, height * 0.025), true, true);
-            ctx.BezierTo(P(width * 0.52, height * 0.10), P(width, height * 0.31),
+            vctx.BeginFigure(P(0, height * 0.025), true, true);
+            vctx.BezierTo(P(width * 0.52, height * 0.10), P(width, height * 0.31),
                 P(width, height * 0.50), true, false);
-            ctx.BezierTo(P(width, height * 0.69), P(width * 0.52, height * 0.90),
+            vctx.BezierTo(P(width, height * 0.69), P(width * 0.52, height * 0.90),
                 P(0, height * 0.975), true, false);
-            ctx.LineTo(P(0, height * 0.025), true, false);
+            vctx.LineTo(P(0, height * 0.025), true, false);
         }
-
-        geometry.Freeze();
-        return geometry;
+        vertical.Freeze();
+        return vertical;
     }
 
     private void BuildCategoryVisuals()
@@ -345,18 +491,18 @@ public sealed class MinimalMenuWindow : Window
             {
                 Text = fence.Title,
                 Foreground = new SolidColorBrush(Color.FromRgb(0x16, 0x21, 0x2D)),
-                FontSize = 15.5,
+                FontSize = _horizontal ? 13.5 : 14.5,
                 FontWeight = FontWeights.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                MaxWidth = 150,
+                MaxWidth = _horizontal ? 110 : 118,
             };
             var count = new TextBlock
             {
                 Text = fence.Count.ToString(),
                 Foreground = new SolidColorBrush(Color.FromRgb(0x3C, 0x4B, 0x5D)),
-                FontSize = 10.5,
-                Margin = new Thickness(8, 0, 0, 0),
+                FontSize = 10,
+                Margin = new Thickness(6, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
             };
 
@@ -381,15 +527,11 @@ public sealed class MinimalMenuWindow : Window
                 RenderTransformOrigin = new Point(0.5, 0.5),
                 RenderTransform = new TransformGroup { Children = { scale, rotate } },
                 Cursor = Cursors.Hand,
+                Tag = "menu-row",
             };
 
             var index = i;
-            border.MouseEnter += (_, _) =>
-            {
-                _keyboardMode = false;
-                _inSubmenu = false;
-                SelectCategory(index);
-            };
+            // 悬停选择统一在 Tick 里按真实光标位置计算，避免行在指针下移动时反复触发。
             border.MouseLeftButtonUp += (_, _) =>
             {
                 SelectCategory(index);
@@ -411,15 +553,15 @@ public sealed class MinimalMenuWindow : Window
             });
         }
 
-        ApplyCategoryPositions(0);
+        ApplyCategoryPositions();
     }
 
     private void RebuildSubmenu()
     {
         _appVisuals.Clear();
-        foreach (var child in _appCanvas.Children.Cast<UIElement>().Where(c => c is not Path).ToList())
+        for (var i = _appCanvas.Children.Count - 1; i >= 0; i--)
         {
-            _appCanvas.Children.Remove(child);
+            _appCanvas.Children.RemoveAt(i);
         }
 
         if (_categoryIndex < 0 || _categoryIndex >= _fences.Count) return;
@@ -433,8 +575,8 @@ public sealed class MinimalMenuWindow : Window
 
             var icon = new Image
             {
-                Width = 28,
-                Height = 28,
+                Width = 26,
+                Height = 26,
                 Stretch = Stretch.Uniform,
                 VerticalAlignment = VerticalAlignment.Center,
             };
@@ -445,12 +587,12 @@ public sealed class MinimalMenuWindow : Window
             {
                 Text = item.ExtensionLabel,
                 Foreground = new SolidColorBrush(Color.FromRgb(0x9F, 0xAE, 0xBF)),
-                FontSize = 8.5,
+                FontSize = 8,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
             };
 
-            var iconHost = new Grid { Width = 28, Height = 28, VerticalAlignment = VerticalAlignment.Center };
+            var iconHost = new Grid { Width = 26, Height = 26, VerticalAlignment = VerticalAlignment.Center };
             iconHost.Children.Add(fallback);
             iconHost.Children.Add(icon);
 
@@ -458,11 +600,11 @@ public sealed class MinimalMenuWindow : Window
             {
                 Text = item.DisplayName,
                 Foreground = Brushes.White,
-                FontSize = 14,
+                FontSize = 13,
                 FontWeight = FontWeights.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(8, 0, 0, 0),
+                Margin = new Thickness(7, 0, 0, 0),
                 Effect = new DropShadowEffect
                 {
                     BlurRadius = 8,
@@ -473,7 +615,7 @@ public sealed class MinimalMenuWindow : Window
             };
 
             var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(32) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             Grid.SetColumn(iconHost, 0);
             Grid.SetColumn(name, 1);
@@ -494,16 +636,10 @@ public sealed class MinimalMenuWindow : Window
                 RenderTransform = new TransformGroup { Children = { scale, rotate } },
                 Cursor = Cursors.Hand,
                 ToolTip = item.TooltipText,
+                Tag = "menu-row",
             };
 
             var index = i;
-            border.MouseEnter += (_, _) =>
-            {
-                _keyboardMode = false;
-                _inSubmenu = true;
-                _itemIndex = index;
-                EnsureAnimating();
-            };
             border.MouseLeftButtonUp += (_, _) =>
             {
                 _itemIndex = index;
@@ -523,8 +659,10 @@ public sealed class MinimalMenuWindow : Window
         }
 
         _appProgress = 0;
-        _appTranslate.X = _edge == MenuEdge.Left ? -18 : _edge == MenuEdge.Right ? 18 : 0;
-        ApplyAppPositions(0);
+        _appTranslate.X = _horizontal ? 0 : _edge == MenuEdge.Left ? -16 : _edge == MenuEdge.Right ? 16 : 0;
+        _appTranslate.Y = _horizontal ? 14 : 0;
+        ApplyAppPositions();
+        _moving = true;
         EnsureAnimating();
     }
 
@@ -541,6 +679,7 @@ public sealed class MinimalMenuWindow : Window
         _categoryIndex = index;
         _itemIndex = 0;
         _inSubmenu = false;
+        _moving = true;
         RebuildSubmenu();
         EnsureAnimating();
     }
@@ -548,13 +687,9 @@ public sealed class MinimalMenuWindow : Window
     private void SyncTargets()
     {
         for (var i = 0; i < _categoryVisuals.Count; i++)
-        {
             _categoryVisuals[i].Offset = i - _categoryIndex;
-        }
         for (var i = 0; i < _appVisuals.Count; i++)
-        {
             _appVisuals[i].Offset = i - _itemIndex;
-        }
     }
 
     private void EnsureAnimating()
@@ -567,6 +702,20 @@ public sealed class MinimalMenuWindow : Window
         }
     }
 
+    /// <summary>播放收入动画后再真正关闭；菜单关闭后执行启动动作（如果有）。</summary>
+    public void Dismiss(FenceItemModel? launchAfter = null)
+    {
+        if (_closing) return;
+        if (launchAfter is not null) _pendingLaunch = launchAfter;
+        if (_dismissing) return;
+        _dismissing = true;
+        _mouseOver = false;
+        _leaveTimer.Stop();
+        _lastTick = DateTime.UtcNow;
+        _tickTimer.Start();
+        LogService.Info("简约菜单：开始收入动画");
+    }
+
     private void Tick()
     {
         if (_closing) return;
@@ -574,37 +723,72 @@ public sealed class MinimalMenuWindow : Window
         var dt = Math.Clamp((now - _lastTick).TotalSeconds, 0.001, 0.05);
         _lastTick = now;
 
-        _popProgress = Math.Min(1, _popProgress + dt / 0.28);
-        _appProgress = Math.Min(1, _appProgress + dt / 0.24);
+        if (_dismissing)
+        {
+            _popProgress = Math.Max(0, _popProgress - dt / 0.16);
+            _appProgress = Math.Max(0, _appProgress - dt / 0.12);
+        }
+        else
+        {
+            _popProgress = Math.Min(1, _popProgress + dt / 0.22);
+            _appProgress = Math.Min(1, _appProgress + dt / 0.18);
+        }
 
-        var popEase = 1 - Math.Pow(1 - _popProgress, 3);
+        if (_dismissing && _popProgress <= 0 && _appProgress <= 0)
+        {
+            var pending = _pendingLaunch;
+            _pendingLaunch = null;
+            _closing = true;
+            _tickTimer.Stop();
+            Close();
+            if (pending is not null) _host.LaunchItem(pending);
+            return;
+        }
+
+        var popEase = _dismissing ? _popProgress : 1 - Math.Pow(1 - _popProgress, 3);
         _root.Opacity = popEase;
         var rootScale = 0.90 + 0.10 * popEase;
         _rootScale.ScaleX = rootScale;
         _rootScale.ScaleY = rootScale;
         _rootTranslate.X = _edge switch
         {
-            MenuEdge.Left => -30 * (1 - popEase),
-            MenuEdge.Right => 30 * (1 - popEase),
+            MenuEdge.Left => -26 * (1 - popEase),
+            MenuEdge.Right => 26 * (1 - popEase),
             _ => 0,
         };
-        _rootTranslate.Y = _edge == MenuEdge.Top ? -26 * (1 - popEase) : 0;
+        _rootTranslate.Y = _edge == MenuEdge.Top ? -24 * (1 - popEase) : 0;
 
-        // 弧形方框从中间向两头展开
-        _arcScale.ScaleX = 0.86 + 0.14 * popEase;
-        _arcScale.ScaleY = 0.44 + 0.56 * popEase;
-
-        var appEase = 1 - Math.Pow(1 - _appProgress, 3);
-        _appCanvas.Opacity = appEase;
-        _appTranslate.X = _edge switch
+        if (_horizontal)
         {
-            MenuEdge.Left => -22 * (1 - appEase),
-            MenuEdge.Right => 22 * (1 - appEase),
-            _ => 0,
-        };
+            _arcScale.ScaleX = 0.44 + 0.56 * popEase;
+            _arcScale.ScaleY = 0.86 + 0.14 * popEase;
+        }
+        else
+        {
+            _arcScale.ScaleX = 0.86 + 0.14 * popEase;
+            _arcScale.ScaleY = 0.44 + 0.56 * popEase;
+        }
 
-        var k = 1 - Math.Exp(-dt * 13.0);
-        var moving = _popProgress < 1 || _appProgress < 1;
+        var appEase = _dismissing ? _appProgress : 1 - Math.Pow(1 - _appProgress, 3);
+        _appCanvas.Opacity = appEase;
+        if (_horizontal)
+        {
+            _appTranslate.Y = 14 * (1 - appEase);
+            _appTranslate.X = 0;
+        }
+        else
+        {
+            _appTranslate.X = _edge switch
+            {
+                MenuEdge.Left => -18 * (1 - appEase),
+                MenuEdge.Right => 18 * (1 - appEase),
+                _ => 0,
+            };
+            _appTranslate.Y = 0;
+        }
+
+        var moving = _popProgress < 1 || _appProgress < 1 || _dismissing;
+        var k = 1 - Math.Exp(-dt * 14.0);
 
         for (var i = 0; i < _categoryVisuals.Count; i++)
         {
@@ -638,10 +822,121 @@ public sealed class MinimalMenuWindow : Window
             ApplyAppPosition(v);
         }
 
-        if (!moving) _tickTimer.Stop();
+        _moving = moving;
+        // 定时器保持运行：空闲时也用它按真实光标位置做悬停检测；
+        // Tick 只在收起动画结束/窗口关闭时停止。
+        if (!moving && !_dismissing) UpdateHover();
     }
 
-    private void ApplyCategoryPositions(double _)
+    /// <summary>
+    /// 悬停选择：光标停在某一行上约 80ms 才选中；选中后转盘把目标转到中间，
+    /// 此时指针下会换成别的行，必须等光标离开行区间（解锁）才能再次触发悬停选择。
+    /// 这样可以避免菜单自己旋转时反复选中指针下的新行，一路滚到顶部/底部。
+    /// </summary>
+    private void UpdateHover()
+    {
+        if (_closing || _dismissing || _moving) return;
+        var now = DateTime.UtcNow;
+        var pos = GetCursorIn(_root);
+        var moved = double.IsNaN(_lastHoverX) ||
+                    Math.Abs(pos.X - _lastHoverX) + Math.Abs(pos.Y - _lastHoverY) > 1.25;
+        if (moved)
+        {
+            _lastHoverX = pos.X;
+            _lastHoverY = pos.Y;
+        }
+
+        // 分类画布和应用画布在窗口里各自占一列，命中检测必须用各自画布的局部坐标。
+        var categoryRow = HitTestCategoryRow(GetCursorIn(_categoryCanvas));
+        var appRow = HitTestAppRow(GetCursorIn(_appCanvas));
+        var kind = categoryRow >= 0 ? 1 : appRow >= 0 ? 2 : 0;
+        var row = categoryRow >= 0 ? categoryRow : appRow;
+
+        if (_hoverLocked)
+        {
+            if ((_hoverLockKind == 1 && categoryRow >= 0) ||
+                (_hoverLockKind == 2 && appRow >= 0))
+            {
+                return;
+            }
+            _hoverLocked = false;
+            _hoverLockKind = 0;
+            _hoverCandidate = -1;
+        }
+
+        if (kind == 0)
+        {
+            _hoverCandidate = -1;
+            _hoverCandidateKind = 0;
+            return;
+        }
+
+        // 光标没有实际移动、只是转盘转到指针下时，不抢选择。
+        if (!moved && _hoverCandidate < 0) return;
+
+        if (_hoverCandidate != row || _hoverCandidateKind != kind)
+        {
+            _hoverCandidate = row;
+            _hoverCandidateKind = kind;
+            _hoverSinceUtc = now;
+            return;
+        }
+
+        if ((now - _hoverSinceUtc).TotalMilliseconds < 80) return;
+
+        _hoverLocked = true;
+        _hoverLockKind = kind;
+        _keyboardMode = false;
+        _mouseOver = true;
+        _leaveTimer.Stop();
+
+        if (kind == 1)
+        {
+            _inSubmenu = false;
+            if (categoryRow != _categoryIndex) SelectCategory(categoryRow);
+        }
+        else if (appRow != _itemIndex)
+        {
+            _inSubmenu = true;
+            _itemIndex = appRow;
+            _moving = true;
+            EnsureAnimating();
+        }
+    }
+
+    private int HitTestCategoryRow(Point pos)
+    {
+        for (var i = 0; i < _categoryVisuals.Count; i++)
+        {
+            var root = _categoryVisuals[i].Root;
+            var left = Canvas.GetLeft(root);
+            var top = Canvas.GetTop(root);
+            if (pos.X >= left && pos.X <= left + CategoryItemWidth &&
+                pos.Y >= top + 5 && pos.Y <= top + CategoryItemHeight - 5)
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private int HitTestAppRow(Point pos)
+    {
+        for (var i = 0; i < _appVisuals.Count; i++)
+        {
+            var root = _appVisuals[i].Root;
+            var left = Canvas.GetLeft(root);
+            var top = Canvas.GetTop(root);
+            if (pos.X >= left && pos.X <= left + AppItemWidth &&
+                pos.Y >= top + 7 && pos.Y <= top + AppItemHeight - 7)
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private void ApplyCategoryPositions()
     {
         foreach (var v in _categoryVisuals) ApplyCategoryPosition(v);
     }
@@ -650,24 +945,36 @@ public sealed class MinimalMenuWindow : Window
     {
         var off = v.Offset;
         var abs = Math.Abs(off);
-        var dir = _edge == MenuEdge.Right ? 1 : -1;
-        var centerX = _edge == MenuEdge.Right ? ArcWidth - 162 : 162;
-        var x = centerX + dir * 16 * Math.Min(off * off, 4);
-        var y = _centerY + off * _catSpacing;
+        double x;
+        double y;
+        double angle;
+
+        if (_horizontal)
+        {
+            x = _centerX + off * _catSpacing;
+            y = _catCenterY - 12 * Math.Min(off * off, 4);
+            angle = off * 4.0;
+        }
+        else
+        {
+            var dir = _edge == MenuEdge.Right ? 1 : -1;
+            x = _centerX + dir * 6 * Math.Min(off * off, 4);
+            y = _centerY + off * _catSpacing;
+            angle = dir * -off * 5.0;
+        }
 
         Canvas.SetLeft(v.Root, x - CategoryItemWidth / 2);
         Canvas.SetTop(v.Root, y - CategoryItemHeight / 2);
-
-        var scale = Math.Max(0.68, 1.04 - 0.06 * abs);
+        var scale = Math.Max(0.68, 1.03 - 0.055 * abs);
         v.Scale.ScaleX = scale;
         v.Scale.ScaleY = scale;
-        v.Rotate.Angle = dir * -off * 6.0;
-        v.Root.Opacity = Math.Max(0.14, 1 - 0.28 * abs);
-        v.Blur.Radius = Math.Min(4.2, abs * 0.95);
+        v.Rotate.Angle = angle;
+        v.Root.Opacity = Math.Max(0.14, 1 - 0.26 * abs);
+        v.Blur.Radius = Math.Min(4.0, abs * 0.9);
         v.Title.FontWeight = abs < 0.45 ? FontWeights.SemiBold : FontWeights.Normal;
     }
 
-    private void ApplyAppPositions(double _)
+    private void ApplyAppPositions()
     {
         foreach (var v in _appVisuals) ApplyAppPosition(v);
     }
@@ -676,19 +983,57 @@ public sealed class MinimalMenuWindow : Window
     {
         var off = v.Offset;
         var abs = Math.Abs(off);
-        var x = 12 + 12 * Math.Min(off * off, 4);
-        var y = _centerY + off * AppSpacing;
+        double x;
+        double y;
+
+        if (_horizontal)
+        {
+            x = _centerX - AppItemWidth / 2 + 10 * Math.Min(off * off, 4);
+            y = _centerY + off * AppSpacing;
+        }
+        else
+        {
+            x = 6 + 4 * Math.Min(off * off, 4);
+            y = _centerY + off * AppSpacing;
+        }
 
         Canvas.SetLeft(v.Root, x);
         Canvas.SetTop(v.Root, y - AppItemHeight / 2);
-
-        var scale = Math.Max(0.70, 1.05 - 0.055 * abs);
+        var scale = Math.Max(0.70, 1.03 - 0.05 * abs);
         v.Scale.ScaleX = scale;
         v.Scale.ScaleY = scale;
-        v.Rotate.Angle = (_edge == MenuEdge.Right ? -1 : 1) * off * 3.2;
-        v.Root.Opacity = Math.Max(0.10, 1 - 0.26 * abs);
-        v.Blur.Radius = Math.Min(4.0, abs * 0.78);
+        v.Rotate.Angle = (_edge == MenuEdge.Right ? -1 : 1) * off * 2.8;
+        v.Root.Opacity = Math.Max(0.10, 1 - 0.24 * abs);
+        v.Blur.Radius = Math.Min(3.8, abs * 0.72);
         v.Name.FontWeight = abs < 0.45 ? FontWeights.SemiBold : FontWeights.Normal;
+    }
+
+    private void OnPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (_dismissing || _closing) return;
+        var pos = e.GetPosition(_root);
+        bool overApps;
+        if (_horizontal)
+        {
+            overApps = pos.Y > TopArcThickness;
+        }
+        else
+        {
+            overApps = _edge == MenuEdge.Right ? pos.X < SideListWidth : pos.X >= SideArcWidth;
+        }
+
+        if (overApps && _categoryIndex >= 0 && _categoryIndex < _fences.Count &&
+            _fences[_categoryIndex].Items.Count > 0)
+        {
+            _inSubmenu = true;
+            MoveItem(e.Delta > 0 ? -1 : 1);
+        }
+        else
+        {
+            MoveCategory(e.Delta > 0 ? -1 : 1);
+        }
+
+        e.Handled = true;
     }
 
     public bool HandleGlobalKey(int vkCode)
@@ -715,6 +1060,12 @@ public sealed class MinimalMenuWindow : Window
 
     private bool HandleNavigationKey(Key key)
     {
+        if (_dismissing)
+        {
+            if (key == Key.Escape) Dismiss();
+            return true;
+        }
+
         switch (key)
         {
             case Key.Up:
@@ -729,6 +1080,7 @@ public sealed class MinimalMenuWindow : Window
                 {
                     _inSubmenu = true;
                     _itemIndex = Math.Clamp(_itemIndex, 0, _fences[_categoryIndex].Items.Count - 1);
+                    _moving = true;
                     EnsureAnimating();
                 }
                 return true;
@@ -736,6 +1088,7 @@ public sealed class MinimalMenuWindow : Window
                 if (_inSubmenu)
                 {
                     _inSubmenu = false;
+                    _moving = true;
                     EnsureAnimating();
                 }
                 return true;
@@ -746,11 +1099,12 @@ public sealed class MinimalMenuWindow : Window
                 {
                     _inSubmenu = true;
                     _itemIndex = 0;
+                    _moving = true;
                     EnsureAnimating();
                 }
                 return true;
             case Key.Escape:
-                Close();
+                Dismiss();
                 return true;
             default:
                 return false;
@@ -763,6 +1117,7 @@ public sealed class MinimalMenuWindow : Window
         _categoryIndex = ((_categoryIndex + delta) % _fences.Count + _fences.Count) % _fences.Count;
         _itemIndex = 0;
         _inSubmenu = false;
+        _moving = true;
         RebuildSubmenu();
         EnsureAnimating();
     }
@@ -773,6 +1128,7 @@ public sealed class MinimalMenuWindow : Window
         var items = _fences[_categoryIndex].Items;
         if (items.Count == 0) return;
         _itemIndex = ((_itemIndex + delta) % items.Count + items.Count) % items.Count;
+        _moving = true;
         EnsureAnimating();
     }
 
@@ -781,9 +1137,6 @@ public sealed class MinimalMenuWindow : Window
         if (_categoryIndex < 0 || _categoryIndex >= _fences.Count) return;
         var fence = _fences[_categoryIndex];
         if (_itemIndex < 0 || _itemIndex >= fence.Items.Count) return;
-
-        var item = fence.Items[_itemIndex];
-        Close();
-        _host.LaunchItem(item);
+        Dismiss(fence.Items[_itemIndex]);
     }
 }
