@@ -1298,6 +1298,9 @@ public partial class MainWindow : Window
         if (point.X <= 3) edge = MinimalMenuWindow.MenuEdge.Left;
         else if (point.X >= screenWidth - 4) edge = MinimalMenuWindow.MenuEdge.Right;
         if (edge is null) return;
+        // 只有桌面处于前台时才响应边缘，避免在使用其他软件时弹出菜单遮挡界面。
+        // 仅在光标真正到达边缘时读取一次前台窗口；不截图，也不启动常驻监测。
+        if (!IsDesktopOrSelfForeground()) return;
 
         _lastMinimalEdgeOpenUtc = now;
         LogService.Info($"简约菜单：{edge} 边缘触发 ({point.X:0},{point.Y:0})");
@@ -1347,8 +1350,7 @@ public partial class MainWindow : Window
         if (!_minimalMode || _isClosing || !_initialized) return false;
         if (_minimalMenu is { IsVisible: true }) return false;
 
-        var foreground = NativeMethods.GetForegroundWindow();
-        if (foreground != _hwnd && !NativeMethods.IsDesktopWindow(foreground)) return false;
+        if (!IsDesktopOrSelfForeground()) return false;
 
         if (Application.Current is { } app &&
             app.Windows.OfType<Window>().Any(w => !ReferenceEquals(w, this) && w.IsVisible && w.IsActive))
