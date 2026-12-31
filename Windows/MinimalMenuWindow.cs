@@ -30,7 +30,6 @@ public sealed class MinimalMenuWindow : Window
     private const double CategoryItemHeight = 42;
     private const double AppItemWidth = 212;
     private const double AppItemHeight = 40;
-    private const double AppPanelWidth = 224;
     private const double TopArcThickness = 230;
     private const double AppSpacing = 42;
     // 超出这个偏移量的行已经完全淡出/模糊，直接折叠不渲染，避免几十行同时套模糊特效拖慢弹出动画。
@@ -48,8 +47,7 @@ public sealed class MinimalMenuWindow : Window
     private readonly Grid _root;
     private readonly Canvas _categoryCanvas;
     private readonly Canvas _appCanvas;
-    private readonly Grid _appPanel;
-    private readonly double _appPanelHeight;
+    private readonly double _appHoverHeight;
     private readonly ScaleTransform _rootScale = new(1, 1);
     private readonly TranslateTransform _rootTranslate = new();
     private readonly ScaleTransform _arcScale = new(1, 1);
@@ -230,11 +228,8 @@ public sealed class MinimalMenuWindow : Window
         _root.Children.Add(_appCanvas);
         Content = _root;
 
-        _appPanelHeight = Math.Min(450.0, Math.Max(180.0, Height - 100));
-        _appPanel = CreateAppPanel(_appPanelHeight);
-        Canvas.SetLeft(_appPanel, _horizontal ? _centerX - AppPanelWidth / 2 : 0);
-        Canvas.SetTop(_appPanel, _centerY - _appPanelHeight / 2);
-        _appCanvas.Children.Add(_appPanel);
+        // 二级列表不再绘制底板，但仍保留原本围栏框大小的大判定区域。
+        _appHoverHeight = Math.Min(450.0, Math.Max(180.0, Height - 100));
 
         _tickTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(15) };
         _tickTimer.Tick += (_, _) => Tick();
@@ -374,58 +369,6 @@ public sealed class MinimalMenuWindow : Window
         return Mouse.GetPosition(element);
     }
 
-    /// <summary>
-    /// 二级应用列表的“隐藏围栏框”：淡色毛玻璃底板 + 细亮边 + 顶部高光。
-    /// 比主菜单弧形更低调，但足以把应用列表框成一个完整的围栏区域。
-    /// </summary>
-    private static Grid CreateAppPanel(double height)
-    {
-        var panel = new Grid
-        {
-            Width = AppPanelWidth,
-            Height = height,
-        };
-
-        var body = new Border
-        {
-            CornerRadius = new CornerRadius(18),
-            BorderThickness = new Thickness(1),
-            Background = new LinearGradientBrush(
-                new GradientStopCollection
-                {
-                    new(Color.FromArgb(0x32, 0x0D, 0x13, 0x1D), 0.0),
-                    new(Color.FromArgb(0x24, 0x0A, 0x0F, 0x17), 0.45),
-                    new(Color.FromArgb(0x16, 0x08, 0x0B, 0x12), 1.0),
-                }, new Point(0, 0), new Point(0, 1)),
-            BorderBrush = new LinearGradientBrush(
-                new GradientStopCollection
-                {
-                    new(Color.FromArgb(0x3C, 0xFF, 0xFF, 0xFF), 0.0),
-                    new(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF), 0.5),
-                    new(Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF), 1.0),
-                }, new Point(0, 0), new Point(0, 1)),
-        };
-
-        var highlight = new Border
-        {
-            Height = 50,
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(1, 1, 1, 0),
-            CornerRadius = new CornerRadius(17, 17, 0, 0),
-            IsHitTestVisible = false,
-            Background = new LinearGradientBrush(
-                new GradientStopCollection
-                {
-                    new(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF), 0.0),
-                    new(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 1.0),
-                }, new Point(0, 0), new Point(0, 1)),
-        };
-
-        panel.Children.Add(body);
-        panel.Children.Add(highlight);
-        return panel;
-    }
-
     /// <summary>用当前真实光标位置判断是否仍在菜单窗口内（不依赖 MouseEnter 是否已派发）。</summary>
     private bool IsCursorOverMenu()
     {
@@ -476,13 +419,13 @@ public sealed class MinimalMenuWindow : Window
             EndPoint = horizontal ? new Point(1, 0) : new Point(0, 1),
             GradientStops =
             {
-                new GradientStop(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 0.00),
-                new GradientStop(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF), 0.16),
-                new GradientStop(Color.FromArgb(0x86, 0xFF, 0xFF, 0xFF), 0.42),
-                new GradientStop(Color.FromArgb(0x9A, 0xFF, 0xFF, 0xFF), 0.50),
-                new GradientStop(Color.FromArgb(0x86, 0xFF, 0xFF, 0xFF), 0.58),
-                new GradientStop(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF), 0.84),
-                new GradientStop(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 1.00),
+                new GradientStop(Color.FromArgb(0x00, 0x0D, 0x13, 0x1D), 0.00),
+                new GradientStop(Color.FromArgb(0x14, 0x0D, 0x13, 0x1D), 0.16),
+                new GradientStop(Color.FromArgb(0x2E, 0x0D, 0x13, 0x1D), 0.42),
+                new GradientStop(Color.FromArgb(0x3C, 0x0D, 0x13, 0x1D), 0.50),
+                new GradientStop(Color.FromArgb(0x2E, 0x0D, 0x13, 0x1D), 0.58),
+                new GradientStop(Color.FromArgb(0x14, 0x0D, 0x13, 0x1D), 0.84),
+                new GradientStop(Color.FromArgb(0x00, 0x0D, 0x13, 0x1D), 1.00),
             },
         };
         fill.Freeze();
@@ -494,9 +437,9 @@ public sealed class MinimalMenuWindow : Window
             GradientStops =
             {
                 new GradientStop(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 0.00),
-                new GradientStop(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF), 0.16),
-                new GradientStop(Color.FromArgb(0xF0, 0xFF, 0xFF, 0xFF), 0.50),
-                new GradientStop(Color.FromArgb(0x66, 0xFF, 0xFF, 0xFF), 0.84),
+                new GradientStop(Color.FromArgb(0x44, 0xFF, 0xFF, 0xFF), 0.16),
+                new GradientStop(Color.FromArgb(0xE0, 0xFF, 0xFF, 0xFF), 0.50),
+                new GradientStop(Color.FromArgb(0x44, 0xFF, 0xFF, 0xFF), 0.84),
                 new GradientStop(Color.FromArgb(0x00, 0xFF, 0xFF, 0xFF), 1.00),
             },
         };
@@ -559,7 +502,7 @@ public sealed class MinimalMenuWindow : Window
             var title = new TextBlock
             {
                 Text = fence.Title,
-                Foreground = new SolidColorBrush(Color.FromRgb(0x16, 0x21, 0x2D)),
+                Foreground = new SolidColorBrush(Color.FromRgb(0xF2, 0xF6, 0xFB)),
                 FontSize = _horizontal ? 13.5 : 14.5,
                 FontWeight = FontWeights.SemiBold,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -569,7 +512,7 @@ public sealed class MinimalMenuWindow : Window
             var count = new TextBlock
             {
                 Text = fence.Count.ToString(),
-                Foreground = new SolidColorBrush(Color.FromRgb(0x3C, 0x4B, 0x5D)),
+                Foreground = new SolidColorBrush(Color.FromRgb(0xC3, 0xCF, 0xDE)),
                 FontSize = 10,
                 Margin = new Thickness(6, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
@@ -630,10 +573,7 @@ public sealed class MinimalMenuWindow : Window
         _appVisuals.Clear();
         for (var i = _appCanvas.Children.Count - 1; i >= 0; i--)
         {
-            if (!ReferenceEquals(_appCanvas.Children[i], _appPanel))
-            {
-                _appCanvas.Children.RemoveAt(i);
-            }
+            _appCanvas.Children.RemoveAt(i);
         }
 
         if (_categoryIndex < 0 || _categoryIndex >= _fences.Count) return;
@@ -929,7 +869,8 @@ public sealed class MinimalMenuWindow : Window
     }
 
     /// <summary>
-    /// 悬停/滑动选择：整个分类列和应用围栏框内都是判定区域，按光标所在“格位”选择该格对应的项，
+    /// 悬停/滑动选择：整个分类列和应用列表的大矩形判定区（沿用原围栏框范围）都是判定区域，
+    /// 按光标所在“格位”选择该格对应的项，
     /// 不再要求光标精确压在图标或文字上（没有项目的空槽不响应）。
     /// 光标在同一格停留约 80ms 才选中；
     /// 选中后转盘转动，但指针仍处于同一格，锁定到指针移到另一格/另一列，
@@ -979,7 +920,7 @@ public sealed class MinimalMenuWindow : Window
         }
         else
         {
-            // 分类整列和应用围栏框内都是大判定区；按格位找最近的真实项，空槽不响应。
+            // 分类整列和应用列表大矩形区域都是判定区；按格位找最近的真实项，空槽不响应。
             var categoryPos = GetCursorIn(_categoryCanvas);
             var appPos = GetCursorIn(_appCanvas);
             if (categoryPos.X >= 0 && categoryPos.X <= SideArcWidth &&
@@ -994,8 +935,8 @@ public sealed class MinimalMenuWindow : Window
                 }
             }
             else if (appPos.X >= 0 && appPos.X <= SideListWidth &&
-                     appPos.Y >= _centerY - _appPanelHeight / 2 &&
-                     appPos.Y <= _centerY + _appPanelHeight / 2 &&
+                     appPos.Y >= _centerY - _appHoverHeight / 2 &&
+                     appPos.Y <= _centerY + _appHoverHeight / 2 &&
                      _categoryIndex >= 0 && _categoryIndex < _fences.Count &&
                      _fences[_categoryIndex].Items.Count > 0)
             {
